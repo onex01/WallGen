@@ -13,6 +13,10 @@ mod template_data;
 pub mod render;
 
 pub use gpu::Gpu;
+
+/// Реэкспорт wgpu — Android-крейт использует тот же самый API.
+pub use wgpu;
+pub use wgpu::rwh as raw_window_handle;
 pub use recipe::{GeneratorKind, Recipe};
 pub use template::Template;
 pub use render::Renderer;

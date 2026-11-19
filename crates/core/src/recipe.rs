@@ -535,8 +535,15 @@ impl Default for Recipe {
 }
 
 impl Recipe {
+    /// Разобрать рецепт. Секция `[template]` (метаданные шаблона) игнорируется,
+    /// поэтому один и тот же файл годится и как шаблон, и как рецепт.
     pub fn from_toml(src: &str) -> Result<Self> {
-        toml::from_str(src).context("не удалось разобрать рецепт")
+        let mut value: toml::Value =
+            toml::from_str(src).context("не удалось разобрать рецепт")?;
+        if let Some(table) = value.as_table_mut() {
+            table.remove("template");
+        }
+        value.try_into().context("не удалось разобрать рецепт")
     }
 
     pub fn to_toml(&self) -> Result<String> {

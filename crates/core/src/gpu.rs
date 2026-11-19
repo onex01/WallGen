@@ -2,6 +2,8 @@
 
 use anyhow::{Context, Result};
 
+use crate::raw_window_handle;
+
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -14,6 +16,20 @@ impl Gpu {
     /// Создать headless-контекст. Backend можно задать через `WGPU_BACKEND`.
     pub fn new_headless() -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::from_instance(instance)
+    }
+
+    /// Создать контекст с явным display handle — нужно на Android
+    /// (поверхность создаётся из `ANativeWindow`, без display Vulkan её не принимает).
+    pub fn new_with_display(display: raw_window_handle::RawDisplayHandle) -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            display: Some(Box::new(DisplayWrapper(display))),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        Self::from_instance(instance)
+    }
+
+    fn from_instance(instance: wgpu::Instance) -> Result<Self> {
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -47,5 +63,23 @@ impl Gpu {
 
     pub fn max_dimension(&self) -> u32 {
         self.adapter.limits().max_texture_dimension_2d
+    }
+}
+
+/// Обёртка display handle для `InstanceDescriptor::display`.
+#[derive(Debug)]
+struct DisplayWrapper(raw_window_handle::RawDisplayHandle);
+
+// Display handle — непрозрачный указатель платформы; живёт дольше инстанса.
+unsafe impl Send for DisplayWrapper {}
+unsafe impl Sync for DisplayWrapper {}
+
+impl raw_window_handle::HasDisplayHandle for DisplayWrapper {
+    fn display_handle(
+        &self,
+    ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+    {
+        let raw = self.0;
+        Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
     }
 }

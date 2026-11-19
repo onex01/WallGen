@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">wallgen</string>
+    <string name="wallpaper_description">Живые абстрактные обои с реакцией на музыку</string>
+</resources>

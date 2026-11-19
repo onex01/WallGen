@@ -179,6 +179,9 @@ pub struct Renderer {
     generators: HashMap<GeneratorKind, wgpu::RenderPipeline>,
     blur_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
+    /// Пайплайн финального прохода под конкретный формат поверхности (Android/окно).
+    surface_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    layout: wgpu::PipelineLayout,
 }
 
 impl Renderer {
@@ -361,6 +364,8 @@ impl Renderer {
             generators,
             blur_pipeline,
             final_pipeline,
+            surface_pipelines: HashMap::new(),
+            layout,
         })
     }
 
@@ -559,6 +564,121 @@ impl Renderer {
         Ok(out)
     }
 
+    /// Отрисовать кадр непосредственно в текстуру-вид (поверхность окна/обоев).
+    /// Возвращает время, использованное для кадра.
+    pub fn render_to_view(
+        &mut self,
+        recipe: &Recipe,
+        audio: &AudioState,
+        t: f32,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) -> Result<f32> {
+        recipe.validate()?;
+        let (w, h) = (recipe.output.width, recipe.output.height);
+        self.ensure_size(w, h);
+
+        let device = &self.gpu.device;
+        let queue = &self.gpu.queue;
+
+        let lut = palette::lut_for(&recipe.colors.palette, recipe.colors.reverse)?;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.palette_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &lut,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * 4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 256,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let time = Params::effective_time(recipe, t);
+        let main = Params::from_recipe(recipe, audio, time);
+        let mut blur_h = main;
+        let mut blur_v = main;
+        blur_h.blur_dir = [1.0, 0.0];
+        blur_v.blur_dir = [0.0, 1.0];
+
+        let bloom_on = recipe.post.bloom > 0.001;
+        let mut bloom_h = main;
+        let mut bloom_v = main;
+        bloom_h.blur_dir = [1.0, 0.0];
+        bloom_v.blur_dir = [0.0, 1.0];
+        if bloom_on {
+            let base = (w.min(h) as f32) * 0.012;
+            bloom_h.blur_radius = base;
+            bloom_v.blur_radius = base;
+        }
+
+        queue.write_buffer(&self.params_main, 0, bytemuck::bytes_of(&main));
+        queue.write_buffer(&self.params_blur_h, 0, bytemuck::bytes_of(&blur_h));
+        queue.write_buffer(&self.params_blur_v, 0, bytemuck::bytes_of(&blur_v));
+        queue.write_buffer(&self.params_bloom_h, 0, bytemuck::bytes_of(&bloom_h));
+        queue.write_buffer(&self.params_bloom_v, 0, bytemuck::bytes_of(&bloom_v));
+
+        let bg_gen = self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
+        let bg_blur_h =
+            self.bind_group(&self.params_blur_h, &self.view_a, &self.dummy_view, "bg-blur-h");
+        let bg_blur_v =
+            self.bind_group(&self.params_blur_v, &self.view_b, &self.dummy_view, "bg-blur-v");
+        let bg_bloom_h =
+            self.bind_group(&self.params_bloom_h, &self.view_a, &self.dummy_view, "bg-bloom-h");
+        let bg_bloom_v =
+            self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
+        let bg_final = self.bind_group(&self.params_main, &self.view_a, &self.view_b, "bg-final");
+
+        // пайплайн под формат поверхности создаём по требованию
+        if !self.surface_pipelines.contains_key(&format) {
+            let module = self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("surface-final"),
+                source: wgpu::ShaderSource::Wgsl(self.final_source(&format).into()),
+            });
+            let p = create_pipeline(&self.gpu.device, &self.layout, &module, "fs_final", format, "final-surface");
+            self.surface_pipelines.insert(format, p);
+        }
+        let surface_pipeline = self.surface_pipelines.get(&format).unwrap();
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("wallgen-surface"),
+        });
+
+        let gen_pipeline = self
+            .generators
+            .get(&recipe.generator.kind)
+            .context("нет пайплайна для генератора")?;
+
+        draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
+
+        let iterations = if recipe.blur.radius >= 0.5 {
+            recipe.blur.iterations.clamp(1, 8)
+        } else {
+            0
+        };
+        for _ in 0..iterations {
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_blur_h, "blur-h");
+            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &bg_blur_v, "blur-v");
+        }
+        if bloom_on {
+            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &bg_bloom_h, "bloom-h");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_bloom_v, "bloom-v");
+        }
+
+        draw_pass(&mut enc, target, surface_pipeline, &bg_final, "final");
+
+        queue.submit(Some(enc.finish()));
+        Ok(time)
+    }
+
     fn bind_group(
         &self,
         params: &wgpu::Buffer,
@@ -588,6 +708,24 @@ impl Renderer {
                 },
             ],
         })
+    }
+}
+
+impl Renderer {
+    /// Исходник шейдеров для поверхности: тот же код, но без привязки к формату
+    /// (формат задаётся в пайплайне, поэтому источник просто повторяется).
+    fn final_source(&self, _format: &wgpu::TextureFormat) -> String {
+        let mut source = String::with_capacity(256 * 1024);
+        source.push_str(COMMON);
+        for s in [
+            GEN_RIBBON, GEN_MESH, GEN_MARBLE, GEN_NEON, GEN_CELESTIAL, GEN_GEOMETRY, GEN_NEBULA,
+            GEN_LIQUID, GEN_STRANDS, GEN_CONTOUR, GEN_WAVES, GEN_PRISM, GEN_HALFTONE, GEN_SPIRAL,
+        ] {
+            source.push_str(s);
+        }
+        source.push_str(BLUR);
+        source.push_str(FINAL);
+        source
     }
 }
 
