@@ -466,6 +466,7 @@ fn video(args: VideoArgs) -> Result<()> {
 
     if is_mp4 {
         let mut cmd = Process::new("ffmpeg");
+        // все входы — до любых опций кодирования
         cmd.args([
             "-y",
             "-loglevel",
@@ -480,15 +481,15 @@ fn video(args: VideoArgs) -> Result<()> {
             &fps.to_string(),
             "-i",
             "-",
-        ])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]);
-
+        ]);
         if args.mux_audio {
             if let Some(a) = &args.audio {
-                cmd.arg("-i")
-                    .arg(a)
-                    .args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+                cmd.arg("-i").arg(a);
             }
+        }
+        cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]);
+        if args.mux_audio {
+            cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
         }
         let mut child = cmd
             .arg(&out)

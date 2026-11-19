@@ -273,7 +273,7 @@ impl Analyzer {
                 / self.flux_hist.len() as f32;
             let threshold = mean + var.sqrt() * 1.4 + 0.0004;
 
-            let refractory = 0.18;
+            let refractory = 0.28;
             let ready = match self.last_beat_secs {
                 Some(t) => self.total_secs - t > refractory,
                 None => true,
