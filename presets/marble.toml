@@ -1,0 +1,36 @@
+# Мрамор / чернила в воде (ey3jkw, pk5e6p)
+[generator]
+kind = "marble"
+seed = 12
+scale = 1.0
+warp = 0.9
+detail = 5.0
+contrast = 1.05
+bands = 7.0
+gloss = 0.5
+
+[colors]
+palette = "cyber"
+reverse = false
+
+[noise]
+amount = 0.03
+size = 1.0
+
+[blur]
+radius = 0.0
+iterations = 2
+
+[post]
+vignette = 0.25
+chromatic = 0.0
+bloom = 0.15
+brightness = 1.0
+saturation = 1.0
+hue_shift = 0.0
+dither = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

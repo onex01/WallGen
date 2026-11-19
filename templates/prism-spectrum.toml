@@ -1,0 +1,58 @@
+[template]
+name = "Призма — Спектр"
+category = "neon"
+description = "Призма, вариант «Спектр»"
+
+[generator]
+kind = "prism"
+variant = 1
+seed = 4179
+scale = 1.15
+warp = 0.49
+detail = 3.2
+contrast = 1
+bands = 4.5
+gloss = 0.875
+
+[colors]
+palette = "cyber"
+reverse = false
+
+[noise]
+amount = 0.02
+size = 1.0
+
+[blur]
+radius = 0
+iterations = 2
+
+[post]
+vignette = 0.2
+chromatic = 0.0
+bloom = 0.35
+brightness = 1.0
+saturation = 1.04
+hue_shift = 0.0
+dither = true
+
+[animation]
+enabled = true
+speed = 1.0
+time = 0.0
+
+[audio]
+enabled = true
+source = "system"
+file = ""
+gain = 1.0
+attack = 0.35
+release = 0.12
+bass_speed = 0.35
+beat_flash = 0.55
+treble_detail = 0.30
+auto_gain = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

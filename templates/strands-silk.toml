@@ -1,0 +1,58 @@
+[template]
+name = "Волокна — Шёлк"
+category = "space"
+description = "Волокна, вариант «Шёлк»"
+
+[generator]
+kind = "strands"
+variant = 3
+seed = 4242
+scale = 0.95
+warp = 0.44
+detail = 7
+contrast = 1.1
+bands = 21
+gloss = 0.55
+
+[colors]
+palette = "bluepink"
+reverse = false
+
+[noise]
+amount = 0.02
+size = 1.0
+
+[blur]
+radius = 0
+iterations = 2
+
+[post]
+vignette = 0.35
+chromatic = 0.0
+bloom = 0.5
+brightness = 1.0
+saturation = 1.04
+hue_shift = 0.0
+dither = true
+
+[animation]
+enabled = true
+speed = 1.0
+time = 0.0
+
+[audio]
+enabled = true
+source = "system"
+file = ""
+gain = 1.0
+attack = 0.35
+release = 0.12
+bass_speed = 0.35
+beat_flash = 0.55
+treble_detail = 0.30
+auto_gain = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

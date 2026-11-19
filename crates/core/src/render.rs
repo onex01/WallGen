@@ -1,0 +1,721 @@
+//! Рендер-граф: генератор -> blur -> [bloom] -> финальный проход -> readback.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+
+use crate::gpu::Gpu;
+use crate::palette;
+use crate::recipe::{GeneratorKind, Recipe};
+
+const COMMON: &str = include_str!("shaders/common.wgsl");
+const BLUR: &str = include_str!("shaders/blur.wgsl");
+const FINAL: &str = include_str!("shaders/final.wgsl");
+
+const GEN_RIBBON: &str = include_str!("shaders/gen/ribbon.wgsl");
+const GEN_MESH: &str = include_str!("shaders/gen/mesh.wgsl");
+const GEN_MARBLE: &str = include_str!("shaders/gen/marble.wgsl");
+const GEN_NEON: &str = include_str!("shaders/gen/neon.wgsl");
+const GEN_CELESTIAL: &str = include_str!("shaders/gen/celestial.wgsl");
+const GEN_GEOMETRY: &str = include_str!("shaders/gen/geometry.wgsl");
+const GEN_NEBULA: &str = include_str!("shaders/gen/nebula.wgsl");
+const GEN_LIQUID: &str = include_str!("shaders/gen/liquid.wgsl");
+const GEN_STRANDS: &str = include_str!("shaders/gen/strands.wgsl");
+const GEN_CONTOUR: &str = include_str!("shaders/gen/contour.wgsl");
+const GEN_WAVES: &str = include_str!("shaders/gen/waves.wgsl");
+const GEN_PRISM: &str = include_str!("shaders/gen/prism.wgsl");
+const GEN_HALFTONE: &str = include_str!("shaders/gen/halftone.wgsl");
+const GEN_SPIRAL: &str = include_str!("shaders/gen/spiral.wgsl");
+
+const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Текущее состояние звука, обновляется из аудио-потока.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct AudioState {
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub level: f32,
+    pub beat: f32,
+    pub beat_phase: f32,
+    pub silence: f32,
+}
+
+/// Униформ-блок; раскладка совпадает с `struct Params` в common.wgsl.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct Params {
+    pub resolution: [f32; 2],
+    pub time: f32,
+    pub seed: u32,
+
+    pub scale: f32,
+    pub warp: f32,
+    pub detail: f32,
+    pub contrast: f32,
+
+    pub noise_amount: f32,
+    pub blur_radius: f32,
+    pub vignette: f32,
+    pub chromatic: f32,
+
+    pub bloom: f32,
+    pub brightness: f32,
+    pub saturation: f32,
+    pub hue_shift: f32,
+
+    pub blur_dir: [f32; 2],
+    pub bands: f32,
+    pub gloss: f32,
+
+    pub noise_size: f32,
+    pub dither: f32,
+    pub bloom_radius: f32,
+    pub bloom_strength: f32,
+
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub level: f32,
+
+    pub beat: f32,
+    pub beat_phase: f32,
+    pub silence: f32,
+    pub anim_speed: f32,
+
+    pub variant: f32,
+    pub react_bass: f32,
+    pub react_beat: f32,
+    pub react_treble: f32,
+}
+
+const _: () = assert!(std::mem::size_of::<Params>() == 144);
+
+impl Params {
+    fn from_recipe(r: &Recipe, audio: &AudioState, time: f32) -> Self {
+        let audio_on = r.audio.enabled;
+        Self {
+            resolution: [r.output.width as f32, r.output.height as f32],
+            time,
+            seed: r.generator.seed,
+            scale: r.generator.scale,
+            warp: r.generator.warp,
+            detail: r.generator.detail,
+            contrast: r.generator.contrast,
+            noise_amount: r.noise.amount,
+            blur_radius: r.blur.radius,
+            vignette: r.post.vignette,
+            chromatic: r.post.chromatic,
+            bloom: r.post.bloom,
+            brightness: r.post.brightness,
+            saturation: r.post.saturation,
+            hue_shift: r.post.hue_shift,
+            blur_dir: [0.0, 0.0],
+            bands: r.generator.bands,
+            gloss: r.generator.gloss,
+            noise_size: r.noise.size,
+            dither: if r.post.dither { 1.0 } else { 0.0 },
+            bloom_radius: 0.0,
+            bloom_strength: r.post.bloom,
+            bass: if audio_on { audio.bass } else { 0.0 },
+            mid: if audio_on { audio.mid } else { 0.0 },
+            treble: if audio_on { audio.treble } else { 0.0 },
+            level: if audio_on { audio.level } else { 0.0 },
+            beat: if audio_on { audio.beat } else { 0.0 },
+            beat_phase: if audio_on { audio.beat_phase } else { 1.0 },
+            silence: if audio_on { audio.silence } else { 1.0 },
+            anim_speed: if r.animation.enabled {
+                r.animation.speed.max(0.0)
+            } else {
+                0.0
+            },
+            variant: r.generator.variant as f32,
+            react_bass: r.audio.bass_speed,
+            react_beat: r.audio.beat_flash,
+            react_treble: r.audio.treble_detail,
+        }
+    }
+
+    /// Время, которое реально увидит шейдер.
+    fn effective_time(recipe: &Recipe, t: f32) -> f32 {
+        if recipe.animation.enabled {
+            recipe.animation.time + t * recipe.animation.speed
+        } else {
+            recipe.animation.time
+        }
+    }
+}
+
+pub struct Renderer {
+    pub gpu: Gpu,
+    width: u32,
+    height: u32,
+
+    params_main: wgpu::Buffer,
+    params_blur_h: wgpu::Buffer,
+    params_blur_v: wgpu::Buffer,
+    params_bloom_h: wgpu::Buffer,
+    params_bloom_v: wgpu::Buffer,
+
+    palette_tex: wgpu::Texture,
+    palette_view: wgpu::TextureView,
+    dummy_view: wgpu::TextureView,
+
+    tex_a: wgpu::Texture,
+    view_a: wgpu::TextureView,
+    tex_b: wgpu::Texture,
+    view_b: wgpu::TextureView,
+    glow_tex: wgpu::Texture,
+    glow_view: wgpu::TextureView,
+    out_tex: wgpu::Texture,
+    out_view: wgpu::TextureView,
+
+    readback: wgpu::Buffer,
+    padded_row: u32,
+
+    bgl: wgpu::BindGroupLayout,
+    generators: HashMap<GeneratorKind, wgpu::RenderPipeline>,
+    blur_pipeline: wgpu::RenderPipeline,
+    final_pipeline: wgpu::RenderPipeline,
+}
+
+impl Renderer {
+    pub fn new(gpu: Gpu, width: u32, height: u32) -> Result<Self> {
+        let device = &gpu.device;
+
+        let params_main = uniform_buffer(device, "params-main");
+        let params_blur_h = uniform_buffer(device, "params-blur-h");
+        let params_blur_v = uniform_buffer(device, "params-blur-v");
+        let params_bloom_h = uniform_buffer(device, "params-bloom-h");
+        let params_bloom_v = uniform_buffer(device, "params-bloom-v");
+
+        let palette_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("palette-lut"),
+            size: wgpu::Extent3d {
+                width: 256,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let palette_view = palette_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let dummy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("dummy"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0, 0, 0, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let dummy_view = dummy.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("wallgen-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("wallgen-layout"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let mut source = String::with_capacity(256 * 1024);
+        source.push_str(COMMON);
+        for s in [
+            GEN_RIBBON, GEN_MESH, GEN_MARBLE, GEN_NEON, GEN_CELESTIAL, GEN_GEOMETRY, GEN_NEBULA,
+            GEN_LIQUID, GEN_STRANDS, GEN_CONTOUR, GEN_WAVES, GEN_PRISM, GEN_HALFTONE, GEN_SPIRAL,
+        ] {
+            source.push_str(s);
+        }
+        source.push_str(BLUR);
+        source.push_str(FINAL);
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wallgen-shaders"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
+        let mut generators = HashMap::new();
+        for kind in GeneratorKind::ALL {
+            let p = create_pipeline(
+                device,
+                &layout,
+                &module,
+                kind.shader_entry(),
+                WORK_FORMAT,
+                kind.name(),
+            );
+            generators.insert(kind, p);
+        }
+
+        let blur_pipeline = create_pipeline(device, &layout, &module, "fs_blur", WORK_FORMAT, "blur");
+        let final_pipeline =
+            create_pipeline(device, &layout, &module, "fs_final", OUT_FORMAT, "final");
+
+        let (tex_a, view_a) = work_texture(device, width, height, "work-a");
+        let (tex_b, view_b) = work_texture(device, width, height, "work-b");
+        let (glow_tex, glow_view) = work_texture(device, width, height, "glow");
+        let (out_tex, out_view) = out_texture(device, width, height);
+
+        let padded_row = padded_row(width);
+        let readback = readback_buffer(device, padded_row, height);
+
+        Ok(Self {
+            gpu,
+            width,
+            height,
+            params_main,
+            params_blur_h,
+            params_blur_v,
+            params_bloom_h,
+            params_bloom_v,
+            palette_tex,
+            palette_view,
+            dummy_view,
+            tex_a,
+            view_a,
+            tex_b,
+            view_b,
+            glow_tex,
+            glow_view,
+            out_tex,
+            out_view,
+            readback,
+            padded_row,
+            bgl,
+            generators,
+            blur_pipeline,
+            final_pipeline,
+        })
+    }
+
+    pub fn supports(_kind: GeneratorKind) -> bool {
+        true
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn ensure_size(&mut self, width: u32, height: u32) {
+        if self.width == width && self.height == height {
+            return;
+        }
+        let device = &self.gpu.device;
+        let (a, va) = work_texture(device, width, height, "work-a");
+        let (b, vb) = work_texture(device, width, height, "work-b");
+        let (g, vg) = work_texture(device, width, height, "glow");
+        let (o, vo) = out_texture(device, width, height);
+        self.tex_a = a;
+        self.view_a = va;
+        self.tex_b = b;
+        self.view_b = vb;
+        self.glow_tex = g;
+        self.glow_view = vg;
+        self.out_tex = o;
+        self.out_view = vo;
+        self.padded_row = padded_row(width);
+        self.readback = readback_buffer(device, self.padded_row, height);
+        self.width = width;
+        self.height = height;
+    }
+
+    /// Статичный кадр без звука.
+    pub fn render(&mut self, recipe: &Recipe) -> Result<Vec<u8>> {
+        self.render_with_audio(recipe, &AudioState::default(), 0.0)
+    }
+
+    /// Кадр в момент времени `t` (секунды от начала анимации).
+    pub fn render_at(&mut self, recipe: &Recipe, t: f32) -> Result<Vec<u8>> {
+        self.render_with_audio(recipe, &AudioState::default(), t)
+    }
+
+    /// Кадр с заданным состоянием звука и временем.
+    pub fn render_with_audio(
+        &mut self,
+        recipe: &Recipe,
+        audio: &AudioState,
+        t: f32,
+    ) -> Result<Vec<u8>> {
+        recipe.validate()?;
+
+        let (w, h) = (recipe.output.width, recipe.output.height);
+        let max = self.gpu.max_dimension();
+        if w > max || h > max {
+            anyhow::bail!("размер {w}x{h} превышает лимит GPU {max}");
+        }
+        self.ensure_size(w, h);
+
+        let device = &self.gpu.device;
+        let queue = &self.gpu.queue;
+
+        let lut = palette::lut_for(&recipe.colors.palette, recipe.colors.reverse)?;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.palette_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &lut,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * 4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 256,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let time = Params::effective_time(recipe, t);
+        let main = Params::from_recipe(recipe, audio, time);
+        let mut blur_h = main;
+        let mut blur_v = main;
+        blur_h.blur_dir = [1.0, 0.0];
+        blur_v.blur_dir = [0.0, 1.0];
+
+        let bloom_on = recipe.post.bloom > 0.001;
+        let mut bloom_h = main;
+        let mut bloom_v = main;
+        bloom_h.blur_dir = [1.0, 0.0];
+        bloom_v.blur_dir = [0.0, 1.0];
+        if bloom_on {
+            let base = (w.min(h) as f32) * 0.012;
+            bloom_h.blur_radius = base;
+            bloom_v.blur_radius = base;
+        }
+
+        queue.write_buffer(&self.params_main, 0, bytemuck::bytes_of(&main));
+        queue.write_buffer(&self.params_blur_h, 0, bytemuck::bytes_of(&blur_h));
+        queue.write_buffer(&self.params_blur_v, 0, bytemuck::bytes_of(&blur_v));
+        queue.write_buffer(&self.params_bloom_h, 0, bytemuck::bytes_of(&bloom_h));
+        queue.write_buffer(&self.params_bloom_v, 0, bytemuck::bytes_of(&bloom_v));
+
+        let bg_gen = self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
+        let bg_blur_h =
+            self.bind_group(&self.params_blur_h, &self.view_a, &self.dummy_view, "bg-blur-h");
+        let bg_blur_v =
+            self.bind_group(&self.params_blur_v, &self.view_b, &self.dummy_view, "bg-blur-v");
+        let bg_bloom_h =
+            self.bind_group(&self.params_bloom_h, &self.view_a, &self.dummy_view, "bg-bloom-h");
+        let bg_bloom_v =
+            self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
+        let bg_final = self.bind_group(&self.params_main, &self.view_a, &self.view_b, "bg-final");
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("wallgen-encode"),
+        });
+
+        let gen_pipeline = self
+            .generators
+            .get(&recipe.generator.kind)
+            .context("нет пайплайна для генератора")?;
+
+        draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
+
+        let iterations = if recipe.blur.radius >= 0.5 {
+            recipe.blur.iterations.clamp(1, 8)
+        } else {
+            0
+        };
+        for _ in 0..iterations {
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_blur_h, "blur-h");
+            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &bg_blur_v, "blur-v");
+        }
+
+        if bloom_on {
+            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &bg_bloom_h, "bloom-h");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_bloom_v, "bloom-v");
+        }
+
+        draw_pass(&mut enc, &self.out_view, &self.final_pipeline, &bg_final, "final");
+
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.out_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.padded_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        queue.submit(Some(enc.finish()));
+
+        let slice = self.readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| anyhow::anyhow!("ошибка ожидания GPU: {e:?}"))?;
+        rx.recv()
+            .context("канал readback закрыт")?
+            .map_err(|e| anyhow::anyhow!("не удалось замапить буфер: {e:?}"))?;
+
+        let data = slice.get_mapped_range()?;
+        let row_bytes = (w * 4) as usize;
+        let mut out = vec![0u8; row_bytes * h as usize];
+        for row in 0..h as usize {
+            let src = row * self.padded_row as usize;
+            out[row * row_bytes..(row + 1) * row_bytes]
+                .copy_from_slice(&data[src..src + row_bytes]);
+        }
+        drop(data);
+        self.readback.unmap();
+
+        Ok(out)
+    }
+
+    fn bind_group(
+        &self,
+        params: &wgpu::Buffer,
+        input: &wgpu::TextureView,
+        bloom: &wgpu::TextureView,
+        label: &str,
+    ) -> wgpu::BindGroup {
+        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.palette_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(input),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(bloom),
+                },
+            ],
+        })
+    }
+}
+
+fn padded_row(width: u32) -> u32 {
+    let row = width * 4;
+    row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+fn uniform_buffer(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: std::mem::size_of::<Params>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn readback_buffer(device: &wgpu::Device, padded_row: u32, height: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (padded_row as u64) * (height as u64),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    })
+}
+
+fn work_texture(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+    label: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: WORK_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn out_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("output"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OUT_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn draw_pass(
+    enc: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bg: &wgpu::BindGroup,
+    label: &str,
+) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bg, &[]);
+    pass.draw(0..3, 0..1);
+}

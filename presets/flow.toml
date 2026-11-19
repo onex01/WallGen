@@ -1,0 +1,36 @@
+# Глянцевые ленты в холодных тонах (Monty_1)
+[generator]
+kind = "ribbon"
+seed = 42
+scale = 1.0
+warp = 0.55
+detail = 5.0
+contrast = 1.0
+bands = 7.0
+gloss = 0.55
+
+[colors]
+palette = "monty"
+reverse = false
+
+[noise]
+amount = 0.035
+size = 1.0
+
+[blur]
+radius = 0.0
+iterations = 2
+
+[post]
+vignette = 0.35
+chromatic = 0.0
+bloom = 0.0
+brightness = 1.0
+saturation = 1.04
+hue_shift = 0.0
+dither = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

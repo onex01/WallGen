@@ -1,0 +1,17 @@
+[package]
+name = "wallgen-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallgen"
+path = "src/main.rs"
+
+[dependencies]
+wallgen-core = { path = "../core" }
+wallgen-audio = { path = "../audio" }
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+toml.workspace = true

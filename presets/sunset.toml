@@ -1,0 +1,36 @@
+# Тёплые ленты на закате (Monty_5)
+[generator]
+kind = "ribbon"
+seed = 5
+scale = 0.9
+warp = 0.7
+detail = 5.0
+contrast = 1.05
+bands = 5.0
+gloss = 0.4
+
+[colors]
+palette = "sunset"
+reverse = false
+
+[noise]
+amount = 0.04
+size = 1.0
+
+[blur]
+radius = 0.0
+iterations = 2
+
+[post]
+vignette = 0.45
+chromatic = 0.0
+bloom = 0.0
+brightness = 1.0
+saturation = 1.05
+hue_shift = 0.0
+dither = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

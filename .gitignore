@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+wallpapers/
+docs/*.png
+!docs/styles.png
+.DS_Store
+/input

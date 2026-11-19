@@ -1,0 +1,36 @@
+# Мягкое сияние aurora (Minimalistic Multicolor Gaussian Blur)
+[generator]
+kind = "mesh"
+seed = 7
+scale = 1.0
+warp = 0.8
+detail = 4.0
+contrast = 1.0
+bands = 6.0
+gloss = 0.0
+
+[colors]
+palette = "aurora"
+reverse = false
+
+[noise]
+amount = 0.05
+size = 1.4
+
+[blur]
+radius = 90.0
+iterations = 2
+
+[post]
+vignette = 0.15
+chromatic = 0.0
+bloom = 0.0
+brightness = 1.02
+saturation = 1.1
+hue_shift = 0.0
+dither = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

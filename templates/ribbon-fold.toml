@@ -1,0 +1,58 @@
+[template]
+name = "Ленты — Складки"
+category = "flow"
+description = "Ленты, вариант «Складки»"
+
+[generator]
+kind = "ribbon"
+variant = 3
+seed = 6935
+scale = 0.95
+warp = 0.303
+detail = 7
+contrast = 1
+bands = 10.5
+gloss = 0.605
+
+[colors]
+palette = "monty"
+reverse = false
+
+[noise]
+amount = 0.035
+size = 1.0
+
+[blur]
+radius = 0
+iterations = 2
+
+[post]
+vignette = 0.35
+chromatic = 0.0
+bloom = 0
+brightness = 1.0
+saturation = 1.04
+hue_shift = 0.0
+dither = true
+
+[animation]
+enabled = true
+speed = 1.0
+time = 0.0
+
+[audio]
+enabled = true
+source = "system"
+file = ""
+gain = 1.0
+attack = 0.35
+release = 0.12
+bass_speed = 0.35
+beat_flash = 0.55
+treble_detail = 0.30
+auto_gain = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"

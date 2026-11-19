@@ -1,0 +1,36 @@
+# Минимализм: планета, кольцо (photo_2026-04-05, wallhaven-yxkzo7)
+[generator]
+kind = "celestial"
+seed = 9
+scale = 1.0
+warp = 0.5
+detail = 4.0
+contrast = 1.0
+bands = 6.0
+gloss = 0.5
+
+[colors]
+palette = "plum"
+reverse = false
+
+[noise]
+amount = 0.025
+size = 1.0
+
+[blur]
+radius = 0.0
+iterations = 2
+
+[post]
+vignette = 0.3
+chromatic = 0.0
+bloom = 0.35
+brightness = 1.0
+saturation = 1.0
+hue_shift = 0.0
+dither = true
+
+[output]
+width = 2560
+height = 1440
+format = "png"
