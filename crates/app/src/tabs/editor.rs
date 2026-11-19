@@ -7,7 +7,7 @@ use wallgen_core::recipe::{GeneratorKind, PaletteSpec};
 use crate::state::App;
 use crate::ui;
 
-pub fn show(ui: &mut egui::Ui, app: &mut App, _ctx: &egui::Context) {
+pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         let before = app.recipe.to_toml().unwrap_or_default();
 
@@ -142,6 +142,26 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, _ctx: &egui::Context) {
         if fx {
             app.preview.dirty = true;
         }
+
+        ui.separator();
+        ui.heading("Вывод");
+        ui::resolution_picker(ui, app, ctx);
+        ui.horizontal(|ui| {
+            ui.label("Качество превью");
+            if ui
+                .add(egui::Slider::new(&mut app.preview_width, 320..=1600).text("px"))
+                .changed()
+            {
+                app.preview.dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Папка");
+            let mut text = app.output_dir.display().to_string();
+            if ui.text_edit_singleline(&mut text).changed() {
+                app.output_dir = std::path::PathBuf::from(text);
+            }
+        });
 
         if before != app.recipe.to_toml().unwrap_or_default() {
             app.preview.dirty = true;

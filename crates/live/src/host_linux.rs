@@ -34,7 +34,6 @@ pub fn run(config: LiveConfig) -> Result<()> {
         runtime: Some(runtime),
         window: None,
         state: HostState::default(),
-        started: std::time::Instant::now(),
     };
 
     event_loop.run_app(&mut app)?;
@@ -45,7 +44,6 @@ struct LiveApp {
     runtime: Option<LiveRuntime>,
     window: Option<std::sync::Arc<Window>>,
     state: HostState,
-    started: std::time::Instant,
 }
 
 impl ApplicationHandler for LiveApp {
@@ -288,7 +286,7 @@ fn set_desktop_window_hint(window: &Window) {
     };
 
     // окно (XID) берём из handle, соединение — своё
-    let xlib_lib = match unsafe { x11_dl::xlib::Xlib::open() } {
+    let xlib_lib = match x11_dl::xlib::Xlib::open() {
         Ok(v) => v,
         Err(_) => return,
     };

@@ -3,6 +3,8 @@
 wallpapers/
 docs/*.png
 !docs/styles.png
+!docs/templates.png
+!docs/editor.png
 .DS_Store
 /input
 /android/.gradle

@@ -26,12 +26,13 @@ unsafe extern "C" {
     ) -> *mut std::ffi::c_void;
 
     /// NDK: освободить `ANativeWindow*`.
+    #[allow(dead_code)]
     fn ANativeWindow_release(window: *mut std::ffi::c_void);
 }
 
 /// Обёртка над `ANativeWindow*`, чтобы структура была `Send`.
 #[derive(Copy, Clone)]
-struct NativeWindowPtr(*mut std::ffi::c_void);
+struct NativeWindowPtr(#[allow(dead_code)] *mut std::ffi::c_void);
 unsafe impl Send for NativeWindowPtr {}
 
 /// Живой движок обоев.
@@ -351,7 +352,7 @@ pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeCreate<'local>(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeFeed<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JObject,
     handle: jlong,
     samples: jni::objects::JShortArray<'local>,
@@ -375,7 +376,7 @@ pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeFeed<'local>(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeSpectrum<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JObject,
     handle: jlong,
 ) -> jni::objects::JFloatArray<'local> {

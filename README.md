@@ -1,172 +1,209 @@
 # wallgen
 
-Генератор абстрактных обоев. Одно ядро на WGSL-шейдерах для CLI, desktop-приложения
-(Linux/Windows) и, в перспективе, Android.
+Генератор абстрактных обоев: статика, анимация, **живые обои с реакцией на музыку**
+для Linux, Windows и Android. Одно WGSL-ядро — одинаковый результат на всех платформах.
 
-![стили](docs/styles.png)
+![шаблоны](docs/templates.png)
 
 ## Что умеет
 
-| Генератор | Стиль | Примеры из `input/` |
-|---|---|---|
-| `ribbon` | Глянцевые ленты, стеклянные слои | `Monty_*`, `Blue Gradient`, `Фиолетовый фон` |
-| `mesh` | Мягкий mesh/aurora-градиент | `Gradient.png`, `Minimalistic Multicolor Gaussian Blur` |
-| `marble` | Мрамор, чернила в воде | `ey3jkw`, `pk5e6p`, `wallhaven-q2217l` |
-| `neon` | Неоновые линии на чёрном | `wallhaven-jxd5kq`, `Линии.jpg` |
-| `celestial` | Планета, кольцо, минимализм | `photo_2026-04-05...`, `wallhaven-yxkzo7` |
-| `geometry` | Сетки, дуги, сакральная геометрия | `Patterns.png` |
+**56 шаблонов: 14 генераторов × 4 варианта**
 
-Пост-обработка: размытие (гаусс), зерно, виньетка, свечение (bloom),
-хроматическая аберрация, насыщенность/яркость/сдвиг тона, дизеринг против бандинга.
+| Генератор | Варианты | Стиль |
+|---|---|---|
+| `ribbon` | silk, glass, wave, fold | глянцевые ленты, стекло |
+| `mesh` | aurora, bloom, smoke, dawn | мягкие градиенты, сияние |
+| `marble` | ink, marble, oil, nebula | чернила, мрамор, нефть |
+| `neon` | contour, tubes, grid, pulse | неоновые линии |
+| `celestial` | planet, ring, eclipse, moon | планеты, затмения |
+| `geometry` | grid, orbits, sacred, circuit | сетки, сакральная геометрия |
+| `nebula` | cosmic, smoke, dust, storm | космос, туманность |
+| `liquid` | blobs, gel, drops, metal | капли, метаболы, металл |
+| `strands` | fibers, veins, energy, silk | волокна, вены, энергия |
+| `contour` | topo, terrain, lines, glow | топографические линии |
+| `waves` | ripples, interference, plasma, sea | интерференция, волны |
+| `prism` | holo, spectrum, chrome, film | голографик, хром |
+| `halftone` | dots, lines, cross, hex | растровые точки |
+| `spiral` | galaxy, vortex, shell, whirl | вихри, галактики |
+
+**Пост-обработка:** размытие, зерно, виньетка, свечение (bloom), хроматическая
+аберрация, насыщенность, яркость, сдвиг тона, дизеринг против бандинга.
+
+**Реакция на музыку** — системный звук любого плеера (не микрофон):
+бас / середина / верх / общий уровень, детектор бита, автогромкость.
+
+**Живые обои** — Android (`WallpaperService`), Windows (`WorkerW`),
+Linux (X11 / Wayland layer-shell).
+
+**Энергосбережение** — настраиваемые правила: пауза при полном экране, 30 fps
+на батарее, пауза без звука, любой диапазон 1–240 fps.
 
 ## Установка
 
 ```bash
-# Rust (если ещё нет)
+# Rust
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # сборка
 cargo build --release
 
-# Linux: для GUI нужны заголовки X11/Wayland
+# Linux: зависимости для окна
 sudo apt install libx11-dev libxkbcommon-dev libwayland-dev
 ```
 
 Бинарники:
 
-- `target/release/wallgen` — консольная утилита
-- `target/release/wallgen-gui` — приложение с живым превью
+| Файл | Назначение |
+|---|---|
+| `target/release/wallgen` | консоль: генерация, пакеты, видео |
+| `target/release/wallgen-gui` | редактор с живым превью |
+| `target/release/wallgen-live` | живые обои на рабочий стол |
 
-### Windows
-
-Код платформо-независимый: ставится [rustup](https://rustup.rs) с тулчейном
-`stable-x86_64-pc-windows-msvc` (нужен Visual Studio Build Tools с C++), затем
-`cargo build --release`. Никаких дополнительных библиотек не требуется —
-X11/Wayland-зависимости касаются только Linux.
-
-## CLI
+Windows-сборка (тот же код):
 
 ```bash
-# готовый пресет
-wallgen gen --preset flow --size 5120x2880 -o out.png
-
-# быстрый черновик 1280x720
-wallgen gen --preset marble --preview
-
-# свои параметры
-wallgen gen --generator neon --palette cyber \
-            --set post.bloom=0.9 --set generator.bands=11 --seed 5
-
-# своя палитра
-wallgen gen --generator mesh --palette "#ff0066,#220044,#00ccff"
-
-# любое поле рецепта точечно
-wallgen gen --preset flow --set post.vignette=0.6 --set blur.radius=40
-
-# серия картинок
-wallgen batch --preset flow -n 20 --seed-random --size 3840x2160 --out-dir out/
-
-# палитра из вашей картинки
-wallgen palette extract input/Monty_6.jpg -c 6 --toml
-
-# прочее
-wallgen list        # генераторы, палитры, пресеты
-wallgen info        # какой GPU/бэкенд используется
-wallgen show --preset aurora   # рецепт в виде TOML
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-## Рецепт
+## Быстрый старт
 
-Любая картинка полностью описывается TOML-рецептом — его можно сохранить,
-передать другому и получить тот же результат:
+```bash
+wallgen templates                       # список шаблонов
+wallgen gen --template ribbon-silk --size 3840x2160 -o out.png
+wallgen batch --template marble-ink -n 20 --seed-random --out-dir out/
+wallgen video --template neon-contour --duration 10 --fps 60 \
+              --audio track.wav --mux-audio -o out.mp4
+wallgen palette extract photo.jpg -c 6 --toml
+wallgen-live --recipe ~/.config/wallgen/live.toml
+```
 
-```toml
-[generator]
-kind = "ribbon"   # ribbon|mesh|marble|neon|celestial|geometry
-seed = 42
-scale = 1.0
-warp = 0.55
-detail = 5.0
-contrast = 1.0
-bands = 7.0
-gloss = 0.55
+`wallgen gen` понимает любое разрешение:
 
-[colors]
-palette = "monty"   # имя или список hex
-reverse = false
-
-[noise]
-amount = 0.035
-size = 1.0
-
-[blur]
-radius = 0.0
-iterations = 2
-
-[post]
-vignette = 0.35
-chromatic = 0.0
-bloom = 0.0
-brightness = 1.0
-saturation = 1.04
-hue_shift = 0.0
-dither = true
-
-[video]
-time = 0.0          # задел под анимацию
-
-[output]
-width = 2560
-height = 1440
-format = "png"
+```bash
+wallgen gen --template flow --size 3000x2000 -o out.png
+wallgen gen --template flow --set output.width=1600 --set output.height=1000
 ```
 
 ## GUI
 
 ```bash
-./target/release/wallgen-gui     # или ./run-gui.sh
+wallgen-gui
 ```
 
-Слева — живое превью, справа — слайдеры. Сверху пресеты, справа внизу — вывод.
+![редактор](docs/editor.png)
 
-**Разрешение** задаётся тремя способами:
+Четыре вкладки:
 
-- быстрые кнопки (1920x1080, 2560x1440, 3840x2160, 5120x2880, 1440x3440, 1080x2400);
-- вручную — поля «Ширина»/«Высота» (`16..16384`); можно печатать или тянуть значение мышью;
-- кнопка **«Под мой экран»** — подставляет родное разрешение монитора.
+1. **Генератор** — тип, вариант, параметры, палитра, эффекты, разрешение.
+2. **Шаблоны** — галерея из 56 миниатюр с фильтром по категории.
+3. **Живые обои** — анимация, индикаторы спектра, сохранение рецепта.
+4. **Энергосбережение** — FPS и таблица правил.
 
-Галочка «Держать пропорции» сохраняет соотношение сторон при изменении одной стороны
-(например, 2560x1440 → 3840x2160 автоматически). Под полями показан итоговый размер
-и число мегапикселей.
+## Платформы
 
-Также CLI принимает любое разрешение:
+### Linux и Windows
 
 ```bash
-wallgen gen --preset flow --size 3000x2000 -o out.png
-wallgen gen --preset flow --set output.width=1600 --set output.height=1000
+wallgen-live --recipe ~/.config/wallgen/live.toml      # Linux
+wallgen-live.exe --recipe %APPDATA%\wallgen\live.toml  # Windows
 ```
+
+| Платформа | Как | Статус |
+|---|---|---|
+| Linux X11 | `_NET_WM_WINDOW_TYPE_DESKTOP` + `BELOW` | KDE, Xfce, MATE, Cinnamon, i3 |
+| Linux Wayland | layer-shell `background` | Sway, Hyprland, river, KDE 6 |
+| GNOME | — | не поддерживается (ограничение оболочки) |
+| Windows 10/11 | окно в `WorkerW` за иконками | работает, переустановка при рестарте Explorer |
+
+Подробности: [docs/live-wallpapers.md](docs/live-wallpapers.md).
+
+### Android
+
+```bash
+cd android && gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Открыть приложение → выбрать шаблон → «Установить обои».
+
+Подробности, включая захват звука и ограничения:
+[docs/android.md](docs/android.md).
+
+## Рецепт
+
+Всё описывается TOML — одинаково для CLI, GUI, Android и хостов:
+
+```toml
+[generator]
+kind = "ribbon"
+variant = 1          # glass
+seed = 42
+scale = 1.0
+warp = 0.55
+detail = 5.0
+bands = 7.0
+gloss = 0.55
+
+[colors]
+palette = "monty"    # имя или ["#ff0066", "#220044"]
+reverse = false
+
+[animation]
+enabled = true
+speed = 1.0
+
+[audio]
+enabled = true
+source = "system"    # system | mic | file | off
+bass_speed = 0.35    # бас ускоряет движение
+beat_flash = 0.55    # вспышка на бит
+treble_detail = 0.30 # высокие добавляют деталей
+
+[power]
+fps_active = 60
+fps_powersave = 30
+fps_min = 10
+fps_max = 120
+
+[[power.rules]]
+when = "fullscreen_app"
+action = "pause"
+
+[[power.rules]]
+when = "on_battery"
+action = "throttle"
+
+[output]
+width = 2560
+height = 1440
+```
+
+Условия правил: `fullscreen_app`, `on_battery`, `screen_off`, `locked`,
+`hidden`, `idle`, `silence`, `occluded`.
+Действия: `pause`, `throttle`, `set_fps(N)`, `reduce_resolution`.
 
 ## Архитектура
 
 ```
-crates/core   — ядро: рецепт, GPU-контекст, рендер-граф, палитры, экспорт
-  src/shaders/common.wgsl   — шум, fbm, палитра, цветовые функции
-  src/shaders/blur.wgsl     — разделимое гауссово размытие
-  src/shaders/final.wgsl    — грейдинг, bloom, виньетка, зерно, дизеринг
-  src/shaders/gen/*.wgsl    — генераторы
-crates/cli    — утилита wallgen
-crates/app    — приложение wallgen-gui (eframe/egui)
+crates/core      ядро: рецепт, GPU, рендер-граф, палитры, шаблоны
+  shaders/common.wgsl     шум, fbm, палитра, помощники
+  shaders/gen/*.wgsl      14 генераторов (по 4 варианта в каждом)
+  shaders/blur.wgsl       разделимое гауссово размытие
+  shaders/final.wgsl      грейдинг, bloom, виньетка, зерно, дизеринг
+crates/audio     FFT-анализатор, системный захват звука
+crates/cli       утилита wallgen
+crates/app       редактор wallgen-gui (eframe/egui)
+crates/live      хосты живых обоев (Linux, Windows)
+crates/android   JNI-мост + wgpu для WallpaperService
 ```
 
-Пайплайн: `generator → blur → [bloom] → final → PNG`. Промежуточные текстуры в
-`Rgba16Float`, чтобы не терять точность при размытии.
-
-Один и тот же WGSL-код используется везде, поэтому картинка из CLI и из
-приложения совпадает.
+Пайплайн: `генератор → blur → [bloom] → final → экран или PNG`.
+Промежуточные текстуры в `Rgba16Float`, чтобы не терять точность при размытии.
 
 ## Производительность
 
-Замеры release-сборки на CPU-рендерере (llvmpipe, 8 ядер, без дискретного GPU):
+Release, CPU-рендерер (llvmpipe, 8 ядер, без дискретного GPU):
 
 | Разрешение | Время |
 |---|---|
@@ -174,14 +211,16 @@ crates/app    — приложение wallgen-gui (eframe/egui)
 | 2560x1440 | 0.6 с |
 | 5120x2880 | 1.9 с |
 
-Превью в GUI перерисовывается за ~60 мс. На реальном GPU будет ещё быстрее.
+Превью в GUI — около 60 мс на кадр. На реальном GPU в разы быстрее.
 
-## Планы
+## Тесты
 
-- [ ] Анимация (живые обои, видео-экспорт)
-- [ ] Android-приложение на том же ядре
-- [ ] Больше генераторов и палитр
-- [ ] Экспорт JPG/WebP
+```bash
+cargo test
+```
+
+28 тестов: рецепты и пресеты, палитры, валидация, 56 шаблонов,
+покрытие вариантов, правила питания, FFT-анализатор (полосы, бит, тишина).
 
 ## Лицензия
 
