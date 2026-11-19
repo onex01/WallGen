@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 wallgen-core = { path = "../core" }
+wallgen-audio = { path = "../audio" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 anyhow.workspace = true
 image.workspace = true
