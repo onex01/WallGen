@@ -2797,6 +2797,7 @@ dependencies = [
  "anyhow",
  "hound",
  "rustfft",
+ "windows",
 ]
 
 [[package]]

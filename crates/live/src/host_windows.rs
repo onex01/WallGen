@@ -6,14 +6,17 @@
 //! перезапуске — поэтому хост периодически проверяет родителя и
 //! переустанавливается.
 
-use anyhow::Result;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
+use anyhow::{Context, Result};
+use windows::core::{BOOL, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetWindowRect, SetParent, SetWindowPos, ShowWindow,
-    HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetParent,
+    IsWindow, RegisterClassW, SetParent, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
+    HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW,
+    WS_CHILD, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::power::HostState;
@@ -29,19 +32,15 @@ pub fn run(config: LiveConfig) -> Result<()> {
     }
 
     println!("ищу окно рабочего стола (WorkerW)…");
-    let Some(parent) = find_desktop_worker() else {
-        anyhow::bail!(
-            "не найдено окно WorkerW. Убедитесь, что запущен Explorer и Windows 10/11"
-        );
-    };
-    println!("родитель найден: {parent:?}");
+    let parent = find_desktop_worker()
+        .context("не найдено окно WorkerW. Нужны Windows 10/11 и запущенный Explorer")?;
+    println!("родитель найден");
 
     let mut host = DesktopHost::new(runtime, parent)?;
     host.run_loop();
     Ok(())
 }
 
-/// Создать окно и встроить его в обои, дальше — цикл отрисовки.
 struct DesktopHost {
     runtime: LiveRuntime,
     hwnd: HWND,
@@ -50,40 +49,39 @@ struct DesktopHost {
 }
 
 impl DesktopHost {
-    fn new(runtime: LiveRuntime, parent: HWND) -> Result<Self> {
-        let (x, y, w, h) = desktop_rect().unwrap_or((0, 0, 1920, 1080));
+    fn new(mut runtime: LiveRuntime, parent: HWND) -> Result<Self> {
+        let (w, h) = desktop_size().unwrap_or((1920, 1080));
+        println!("окно обоев: {w}x{h}");
 
-        println!("окно обоев: {w}x{h} в ({x},{y})");
-        let mut runtime = runtime;
         runtime.recipe.output.width = w;
         runtime.recipe.output.height = h;
 
         unsafe {
-            // дочернее окно в WorkerW: координаты — в системе родителя
             let hwnd = create_child_window(parent, w, h)?;
-            SetParent(hwnd, Some(parent)).ok()?;
-            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, w as i32, h as i32, SWP_NOACTIVATE);
+            let _ = SetParent(hwnd, Some(parent));
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                w as i32,
+                h as i32,
+                SWP_NOACTIVATE,
+            );
             let _ = ShowWindow(hwnd, SW_SHOW);
-
-            // гарантируем, что родитель видим
             let _ = ShowWindow(parent, SW_SHOW);
 
-            let gpu = create_gpu(hwnd)?;
-            let mut renderer = wallgen_core::Renderer::new(gpu, w, h)?;
+            // GPU-контекст создаём один раз — из него же берём surface
+            let gpu = create_gpu()?;
+            let instance = gpu.instance.clone();
+            let renderer = wallgen_core::Renderer::new(gpu, w, h)?;
 
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                display: Some(Box::new(WindowHandleHolder(hwnd))),
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
             let surface = instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(
-                    wallgen_core::raw_window_handle::RawDisplayHandle::Windows(
-                        wallgen_core::raw_window_handle::WindowsDisplayHandle::new(),
-                    ),
-                ),
+                raw_display_handle: None,
                 raw_window_handle: wallgen_core::raw_window_handle::RawWindowHandle::Win32(
                     wallgen_core::raw_window_handle::Win32WindowHandle::new(
-                        std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap(),
+                        std::num::NonZeroIsize::new(hwnd.0 as isize)
+                            .context("нулевой HWND")?,
                     ),
                 ),
             })?;
@@ -126,13 +124,13 @@ impl DesktopHost {
 
     fn run_loop(&mut self) {
         println!("живые обои запущены. Ctrl+C для выхода.");
-        let mut last_parent_check = std::time::Instant::now();
+        let mut last_check = std::time::Instant::now();
 
         loop {
-            // если Explorer перезапустился — родитель невалиден
-            if last_parent_check.elapsed().as_secs() >= 5 {
-                last_parent_check = std::time::Instant::now();
-                if !is_window_valid(self.parent) {
+            // Explorer мог перезапуститься — переустанавливаем окно
+            if last_check.elapsed().as_secs() >= 5 {
+                last_check = std::time::Instant::now();
+                if !unsafe { IsWindow(Some(self.parent)).as_bool() } {
                     println!("рабочий стол пересоздан — ищу WorkerW заново");
                     if let Some(new_parent) = find_desktop_worker() {
                         self.parent = new_parent;
@@ -148,7 +146,7 @@ impl DesktopHost {
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                             );
                         }
-                        println!("переустановлено в {new_parent:?}");
+                        println!("переустановлено");
                     }
                 }
             }
@@ -163,7 +161,6 @@ impl DesktopHost {
                 }
             }
 
-            // отдаём время системе, но не спим слишком долго
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -171,7 +168,6 @@ impl DesktopHost {
     fn update_power(&mut self) {
         let mut s = HostState::default();
         s.on_battery = windows_on_battery();
-        s.screen_off = windows_screen_off();
         if s.on_battery {
             s.powersave = true;
         }
@@ -182,12 +178,7 @@ impl DesktopHost {
             .power
             .rules
             .iter()
-            .find(|r| {
-                matches!(
-                    r.when,
-                    wallgen_core::recipe::PowerCondition::Silence
-                )
-            })
+            .find(|r| matches!(r.when, wallgen_core::recipe::PowerCondition::Silence))
             .map(|r| r.secs)
             .unwrap_or(0.0);
         if silence_secs > 0.0 && self.runtime.audio_state.silence > 0.5 {
@@ -200,75 +191,70 @@ impl DesktopHost {
 
 // ---------------------------------------------------------------- Win32
 
-fn is_window_valid(hwnd: HWND) -> bool {
-    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool() }
-}
-
 fn windows_on_battery() -> bool {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     unsafe {
         let mut status = SYSTEM_POWER_STATUS::default();
         if GetSystemPowerStatus(&mut status).is_ok() {
-            // 0 — на батарее, 1 — в сети, 255 — неизвестно
-            status.ACLineStatus == 0
+            status.ACLineStatus == 0 // 0 — на батарее
         } else {
             false
         }
     }
 }
 
-fn windows_screen_off() -> bool {
-    // monitor off не отслеживаем без хуков — возвращаем false
-    false
-}
-
-fn desktop_rect() -> Option<(i32, i32, u32, u32)> {
+fn desktop_size() -> Option<(u32, u32)> {
     unsafe {
-        let monitor = MonitorFromWindow(None, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromWindow(HWND(std::ptr::null_mut()), MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
             let r = info.rcMonitor;
-            Some((r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32))
+            Some(((r.right - r.left) as u32, (r.bottom - r.top) as u32))
         } else {
             None
         }
     }
 }
 
-/// Найти окно `WorkerW`, которое рисует обои (родитель `SHELLDLL_DefView`).
+/// Найти окно `WorkerW`, в котором рисуются обои.
 fn find_desktop_worker() -> Option<HWND> {
     unsafe {
-        // 1) Progman с SHELLDLL_DefView
-        let progman = FindWindowW(windows::core::w!("Progman"), None).ok()?;
-        let def_view = FindWindowExW(Some(progman), None, windows::core::w!("SHELLDLL_DefView"), None)
-            .ok();
-
-        if let Some(dv) = def_view {
-            // 2) у его родителя часто есть соседний WorkerW — в нём и живут обои
-            if let Ok(worker) = FindWindowExW(None, Some(progman), windows::core::w!("WorkerW"), None) {
-                if !worker.is_invalid() {
-                    return Some(worker);
+        // 1) классический путь: Progman -> SHELLDLL_DefView -> следующий WorkerW
+        if let Ok(progman) = FindWindowW(windows::core::w!("Progman"), PCWSTR::null()) {
+            if let Ok(_def_view) = FindWindowExW(
+                Some(progman),
+                None,
+                windows::core::w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            ) {
+                if let Ok(worker) = FindWindowExW(
+                    None,
+                    Some(progman),
+                    windows::core::w!("WorkerW"),
+                    PCWSTR::null(),
+                ) {
+                    if !worker.is_invalid() {
+                        return Some(worker);
+                    }
                 }
+                return Some(progman);
             }
-            // или сам Progman
-            return Some(progman);
         }
 
-        // 3) иначе перебираем все WorkerW и ищем тот, у которого есть DefView
-        let mut found: Option<HWND> = None;
+        // 2) перебор: у WorkerW есть дочерний SHELLDLL_DefView
         unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let out = lparam.0 as *mut Option<HWND>;
-            if let Ok(child) =
-                FindWindowExW(Some(hwnd), None, windows::core::w!("SHELLDLL_DefView"), None)
-            {
+            if let Ok(child) = FindWindowExW(
+                Some(hwnd),
+                None,
+                windows::core::w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            ) {
                 if !child.is_invalid() {
-                    // родитель DefView = WorkerW с обоями
-                    if let Ok(parent) =
-                        windows::Win32::UI::WindowsAndMessaging::GetParent(child)
-                    {
+                    if let Ok(parent) = GetParent(child) {
                         if !parent.is_invalid() && parent != hwnd {
                             *out = Some(parent);
                             return BOOL(0);
@@ -291,22 +277,14 @@ fn find_desktop_worker() -> Option<HWND> {
 }
 
 fn create_child_window(parent: HWND, w: u32, h: u32) -> Result<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, WINDOW_EX_STYLE, WS_POPUP,
-    };
-
-    static CLASS_REGISTERED: std::sync::Once = std::sync::Once::new();
-    CLASS_REGISTERED.call_once(|| unsafe {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| unsafe {
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            RegisterClassW, WNDCLASSW, CS_HREDRAW, CS_VREDRAW,
-        };
 
-        let class_name = windows::core::w!("WallgenDesktopBase");
         let mut wc = WNDCLASSW::default();
         wc.lpfnWndProc = Some(def_window_proc);
-        wc.hInstance = GetModuleHandleW(None).unwrap_or_default();
-        wc.lpszClassName = class_name;
+        wc.hInstance = GetModuleHandleW(None).unwrap_or_default().into();
+        wc.lpszClassName = windows::core::w!("WallgenDesktopBase");
         wc.style = CS_HREDRAW | CS_VREDRAW;
         let _ = RegisterClassW(&wc);
     });
@@ -336,18 +314,17 @@ unsafe extern "system" fn def_window_proc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn create_gpu(hwnd: HWND) -> Result<wallgen_core::Gpu> {
+fn create_gpu() -> Result<wallgen_core::Gpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let _ = hwnd;
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         ..Default::default()
     }))
-    .ok_or_else(|| anyhow::anyhow!("нет GPU-адаптера"))?;
+    .map_err(|e| anyhow::anyhow!("нет GPU-адаптера: {e}"))?;
 
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("wallgen-live"),
@@ -365,23 +342,4 @@ fn create_gpu(hwnd: HWND) -> Result<wallgen_core::Gpu> {
         device,
         queue,
     })
-}
-
-struct WindowHandleHolder(HWND);
-
-impl wallgen_core::raw_window_handle::HasDisplayHandle for WindowHandleHolder {
-    fn display_handle(
-        &self,
-    ) -> std::result::Result<
-        wallgen_core::raw_window_handle::DisplayHandle<'_>,
-        wallgen_core::raw_window_handle::HandleError,
-    > {
-        Ok(unsafe {
-            wallgen_core::raw_window_handle::DisplayHandle::borrow_raw(
-                wallgen_core::raw_window_handle::RawDisplayHandle::Windows(
-                    wallgen_core::raw_window_handle::WindowsDisplayHandle::new(),
-                ),
-            )
-        })
-    }
 }

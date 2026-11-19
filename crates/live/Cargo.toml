@@ -20,7 +20,6 @@ winit = "0.30"
 x11-dl = "2"
 
 [target.'cfg(windows)'.dependencies]
-winit = "0.30"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
