@@ -1,5 +1,22 @@
 [workspace]
-members = ["crates/core", "crates/audio", "crates/cli", "crates/app", "crates/android", "crates/live"]
+members = [
+    "crates/core",
+    "crates/audio",
+    "crates/cli",
+    "crates/app",
+    "crates/live",
+    "crates/android",
+]
+
+# Android-крейт собирается только под Android-таргеты: он линкуется
+# с NDK (ANativeWindow_*), поэтому в обычной сборке не участвует.
+default-members = [
+    "crates/core",
+    "crates/audio",
+    "crates/cli",
+    "crates/app",
+    "crates/live",
+]
 resolver = "3"
 
 [workspace.package]

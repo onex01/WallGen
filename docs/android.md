@@ -20,11 +20,21 @@
 
 ## Сборка
 
+Самый простой путь — Makefile, он сам настраивает окружение:
+
+```bash
+source ./env.sh     # ANDROID_HOME, NDK, JAVA_HOME, GRADLE_BIN
+make doctor         # проверить, всё ли готово
+make apk            # нативные .so + APK
+```
+
+Если нужно вручную:
+
 ```bash
 # 1. Таргеты Rust
 rustup target add aarch64-linux-android x86_64-linux-android
 
-# 2. Переменные окружения
+# 2. Переменные окружения (или один раз: source ./env.sh)
 export ANDROID_HOME=$HOME/Android/sdk
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
@@ -39,13 +49,26 @@ cp target/aarch64-linux-android/release/libwallgen_android.so \
 cp target/x86_64-linux-android/release/libwallgen_android.so \
    android/app/src/main/jniLibs/x86_64/
 
-# 5. APK
+# 5. Каталог шаблонов (index.json + assets)
+python3 scripts/gen-catalog.py
+
+# 6. APK
 cd android
 gradle assembleDebug
 # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Пути линкеров уже прописаны в `.cargo/config.toml`.
+Пути линкеров задаёт `env.sh` через `CARGO_TARGET_<TRIPLE>_LINKER`,
+поэтому `.cargo/config.toml` остаётся переносимым.
+
+### Если поменяли шаблоны
+
+Каталог для Android (`assets/index.json`, `assets/templates/`) генерируется
+из `templates/*.toml`:
+
+```bash
+make catalog
+```
 
 ## Установка на телефон
 

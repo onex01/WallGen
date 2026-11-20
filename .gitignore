@@ -1,16 +1,40 @@
+# Rust
 /target
 **/*.rs.bk
-wallpapers/
-docs/*.png
-!docs/styles.png
-!docs/templates.png
-!docs/editor.png
-.DS_Store
-/input
+
+# Сборка Android
 /android/.gradle
+/android/.kotlin
 /android/build
 /android/app/build
 /android/local.properties
 /android/app/src/main/jniLibs/*/*.so
 *.apk
+
+# IDE
 .idea
+.vscode
+*.iml
+
+# Генерируемое (восстанавливается: make setup)
+/templates/index.json
+/templates/generators.json
+/templates/palettes.json
+/android/app/src/main/assets/index.json
+/android/app/src/main/assets/generators.json
+/android/app/src/main/assets/palettes.json
+/android/app/src/main/assets/templates/
+
+# Артефакты
+/dist
+/wallpapers
+*.mp4
+
+# Картинки документации (кроме витрин)
+docs/*.png
+!docs/templates.png
+!docs/editor.png
+
+# Прочее
+.DS_Store
+/input

@@ -40,15 +40,60 @@ Linux (X11 / Wayland layer-shell).
 
 ## Установка
 
+### Что нужно
+
 ```bash
 # Rust
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-# сборка
-cargo build --release
-
 # Linux: зависимости для окна
 sudo apt install libx11-dev libxkbcommon-dev libwayland-dev
+
+# Windows-кросс-компиляция (необязательно)
+sudo apt install gcc-mingw-w64-x86-64
+
+# Android (необязательно)
+sudo apt install openjdk-21-jdk unzip
+```
+
+Android SDK и NDK ставятся через `sdkmanager`; `make doctor` покажет,
+чего не хватает.
+
+### Сборка через Makefile
+
+```bash
+make                 # справка по всем целям
+source ./env.sh      # настроить окружение (ANDROID_HOME, JAVA_HOME, NDK…)
+make doctor          # проверить инструменты и таргеты
+make setup           # доставить Rust-таргеты и каталог шаблонов
+```
+
+| Цель | Что делает |
+|---|---|
+| `make build` | debug-сборка Linux |
+| `make release` | релизные бинарники Linux |
+| `make windows` | `.exe` для Windows |
+| `make apk` | APK (сразу собирает нативные `.so`) |
+| `make all` | Linux + Windows + APK |
+| `make dist` | сложить готовые файлы в `dist/` |
+| `make test` | тесты |
+| `make install-apk` | поставить APK на устройство |
+| `make clean` | убрать артефакты (исходники не трогает) |
+| `make distclean` | убрать и генерируемое (восстановит `make setup`) |
+
+Окружение подхватывается автоматически; переопределить можно на лету:
+
+```bash
+make apk ANDROID_HOME=/opt/android-sdk
+make apk ANDROID_NDK_VERSION=26.1.10909125
+```
+
+### Без Makefile
+
+```bash
+cargo build --release
+# Windows
+cargo build --release --target x86_64-pc-windows-gnu -p wallgen-cli -p wallgen-app -p wallgen-live
 ```
 
 Бинарники:
@@ -58,13 +103,6 @@ sudo apt install libx11-dev libxkbcommon-dev libwayland-dev
 | `target/release/wallgen` | консоль: генерация, пакеты, видео |
 | `target/release/wallgen-gui` | редактор с живым превью |
 | `target/release/wallgen-live` | живые обои на рабочий стол |
-
-Windows-сборка (тот же код):
-
-```bash
-rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
-```
 
 ## Быстрый старт
 
@@ -121,8 +159,8 @@ wallgen-live.exe --recipe %APPDATA%\wallgen\live.toml  # Windows
 ### Android
 
 ```bash
-cd android && gradle assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+make apk             # соберёт .so и APK
+make install-apk     # установит на подключённое устройство
 ```
 
 Открыть приложение → выбрать шаблон → «Установить обои».
