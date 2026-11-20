@@ -89,9 +89,15 @@ pub struct Params {
     pub react_bass: f32,
     pub react_beat: f32,
     pub react_treble: f32,
+
+    /// 1.0 — кодируем sRGB в шейдере (цель не-sRGB), 0.0 — цель уже sRGB.
+    pub encode_srgb: f32,
+    pub pad_srgb0: f32,
+    pub pad_srgb1: f32,
+    pub pad_srgb2: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<Params>() == 144);
+const _: () = assert!(std::mem::size_of::<Params>() == 160);
 
 impl Params {
     fn from_recipe(r: &Recipe, audio: &AudioState, time: f32) -> Self {
@@ -135,6 +141,10 @@ impl Params {
             react_bass: r.audio.bass_speed,
             react_beat: r.audio.beat_flash,
             react_treble: r.audio.treble_detail,
+            encode_srgb: 1.0,
+            pad_srgb0: 0.0,
+            pad_srgb1: 0.0,
+            pad_srgb2: 0.0,
         }
     }
 
@@ -603,7 +613,9 @@ impl Renderer {
         );
 
         let time = Params::effective_time(recipe, t);
-        let main = Params::from_recipe(recipe, audio, time);
+        let mut main = Params::from_recipe(recipe, audio, time);
+        // Если цель в sRGB (поверхность окна/обоев), GPU сам сделает кодирование.
+        main.encode_srgb = if format.is_srgb() { 0.0 } else { 1.0 };
         let mut blur_h = main;
         let mut blur_v = main;
         blur_h.blur_dir = [1.0, 0.0];

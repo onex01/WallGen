@@ -30,6 +30,24 @@ object WallgenNative {
     @JvmStatic
     external fun nativeBindAudio(handle: Long, audioHandle: Long)
 
+    /** Обновить рецепт у запущенного движка (превью, живые обои). */
+    @JvmStatic
+    external fun nativeSetRecipe(handle: Long, recipeToml: String): Boolean
+
+    /**
+     * Отрисовать кадр в массив ARGB (для миниатюр, статичных обоев и PNG).
+     *
+     * @param width/height ограничены 16..4096
+     * @param time секунды анимации
+     */
+    @JvmStatic
+    external fun nativeRenderArgb(
+        recipeToml: String,
+        width: Int,
+        height: Int,
+        time: Double,
+    ): IntArray
+
     /** Освободить движок. */
     @JvmStatic
     external fun nativeDestroy(handle: Long)

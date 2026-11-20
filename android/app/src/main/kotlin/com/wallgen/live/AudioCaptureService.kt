@@ -83,10 +83,13 @@ class AudioCaptureService : Service() {
             }
         }, null)
 
+        // Захватываем только медиа-звук приложений (плееры, видео, игры).
+        // Системные звуки — уведомления, звонки, будильники — не попадают.
         val config = AudioPlaybackCaptureConfiguration.Builder(projection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
             .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .excludeUid(applicationInfo.uid)
             .build()
 
         val format = AudioFormat.Builder()
@@ -119,12 +122,19 @@ class AudioCaptureService : Service() {
 
         running = true
         rec.startRecording()
+        Log.i(TAG, "capture started sr=$SAMPLE_RATE ch=$CHANNELS uid=${applicationInfo.uid}")
 
         worker = thread(name = "wallgen-audio", isDaemon = true) {
             val buffer = ShortArray(BUFFER_SAMPLES)
+            var frames = 0
             while (running) {
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
+                    frames += read / CHANNELS
+                    if (frames / (SAMPLE_RATE / (CHANNELS)) > 0 && frames % (SAMPLE_RATE * 2) < read) {
+                        val spec = AudioBridge.nativeSpectrum(handle)
+                        Log.i(TAG, "level=%.2f bass=%.2f beat=%.2f".format(spec[3], spec[0], spec[4]))
+                    }
                     AudioBridge.nativeFeed(handle, buffer, CHANNELS)
                 } else if (read < 0) {
                     Log.w(TAG, "read error: $read")
@@ -155,8 +165,12 @@ class AudioCaptureService : Service() {
 
     override fun onDestroy() {
         stopCapture()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
+
+    /** Слушаем ли сейчас звук приложений. */
+    fun isRunning(): Boolean = running
 
     private fun buildNotification(): Notification {
         val channelId = "wallgen_audio"

@@ -29,6 +29,8 @@ class WallgenWallpaperService : WallpaperService() {
         private var timeSec = 0.0
         private var lastFrameNanos = 0L
         private var frames = 0
+        private var audioBound = 0L
+        private var lastAudioCheck = 0L
         private var power: PowerManager? = null
 
         @Volatile
@@ -51,6 +53,14 @@ class WallgenWallpaperService : WallpaperService() {
                 }
 
                 val now = System.nanoTime()
+                if (now - lastAudioCheck > 1_000_000_000L) {
+                    lastAudioCheck = now
+                    val current = AudioBridge.currentHandle
+                    if (current != audioBound) {
+                        WallgenNative.nativeBindAudio(handle, current)
+                        audioBound = current
+                    }
+                }
                 if (lastFrameNanos == 0L) lastFrameNanos = now
                 val dt = (now - lastFrameNanos) / 1_000_000_000.0
                 lastFrameNanos = now
@@ -75,11 +85,20 @@ class WallgenWallpaperService : WallpaperService() {
             setTouchEventsEnabled(false)
             surfaceHolder.setFormat(PixelFormat.OPAQUE)
 
+            val filter = android.content.IntentFilter(WallStore.ACTION_RECIPE_CHANGED)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(recipeReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(recipeReceiver, filter)
+            }
+
             val dm = resources.displayMetrics
-            val toml = RecipeStore.recipeToml(
+            val toml = WallStore.recipeFor(
                 this@WallgenWallpaperService,
                 dm.widthPixels,
                 dm.heightPixels,
+                WallStore.audioEnabled(this@WallgenWallpaperService),
             )
             Log.i(TAG, "creating native engine, ${dm.widthPixels}x${dm.heightPixels}")
             handle = WallgenNative.nativeCreate(toml)
@@ -90,7 +109,8 @@ class WallgenWallpaperService : WallpaperService() {
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
-            Log.i(TAG, "onSurfaceCreated handle=$handle")
+            val frame = holder.surfaceFrame
+            Log.i(TAG, "onSurfaceCreated handle=$handle frame=${frame.width()}x${frame.height()}")
             super.onSurfaceCreated(holder)
             if (handle == 0L) return
             val ok = runCatching {
@@ -109,6 +129,7 @@ class WallgenWallpaperService : WallpaperService() {
             surfaceReady = true
             val audio = AudioBridge.currentHandle
             if (audio != 0L) WallgenNative.nativeBindAudio(handle, audio)
+            audioBound = audio
             startLoop()
         }
 
@@ -118,6 +139,7 @@ class WallgenWallpaperService : WallpaperService() {
             width: Int,
             height: Int,
         ) {
+            Log.i(TAG, "surface changed ${width}x$height")
             super.onSurfaceChanged(holder, format, width, height)
             if (handle != 0L) WallgenNative.nativeResize(handle, width, height)
         }
@@ -128,6 +150,22 @@ class WallgenWallpaperService : WallpaperService() {
             super.onSurfaceDestroyed(holder)
         }
 
+        private val recipeReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                val h = handle
+                if (h == 0L) return
+                val dm = resources.displayMetrics
+                val toml = WallStore.recipeFor(
+                    this@WallgenWallpaperService,
+                    dm.widthPixels,
+                    dm.heightPixels,
+                    WallStore.audioEnabled(this@WallgenWallpaperService),
+                )
+                runCatching { WallgenNative.nativeSetRecipe(h, toml) }
+                    .onFailure { Log.w(TAG, "reload recipe: ${it.message}") }
+            }
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) startLoop() else stopLoop()
@@ -135,6 +173,7 @@ class WallgenWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            runCatching { unregisterReceiver(recipeReceiver) }
             stopLoop()
             if (handle != 0L) {
                 WallgenNative.nativeDestroy(handle)

@@ -25,6 +25,10 @@ unsafe extern "C" {
         surface: *mut std::ffi::c_void,
     ) -> *mut std::ffi::c_void;
 
+    /// NDK: размеры буфера окна.
+    fn ANativeWindow_getWidth(window: *mut std::ffi::c_void) -> i32;
+    fn ANativeWindow_getHeight(window: *mut std::ffi::c_void) -> i32;
+
     /// NDK: освободить `ANativeWindow*`.
     #[allow(dead_code)]
     fn ANativeWindow_release(window: *mut std::ffi::c_void);
@@ -55,6 +59,9 @@ static NEXT_CAPTURE: Mutex<u64> = Mutex::new(1);
 
 /// Глобальный список движков: JNI-указатели не должны пересекаться.
 static ENGINES: Mutex<Vec<(u64, Engine)>> = Mutex::new(Vec::new());
+
+/// Оффскрин-рендерер для превью, миниатюр и статичных обоев.
+static OFFSCREEN: Mutex<Option<Renderer>> = Mutex::new(None);
 static NEXT_ID: Mutex<u64> = Mutex::new(1);
 
 fn store(engine: Engine) -> u64 {
@@ -109,6 +116,12 @@ impl Engine {
             let native = std::ptr::NonNull::new(native_ptr)
                 .context("ANativeWindow_fromSurface вернул null")?;
             self.native_window = Some(NativeWindowPtr(native_ptr));
+            let bw = ANativeWindow_getWidth(native_ptr);
+            let bh = ANativeWindow_getHeight(native_ptr);
+            log(
+                env,
+                &format!("ANativeWindow buffer = {bw}x{bh}"),
+            );
 
             let handle = AndroidNdkWindowHandle::new(native);
             let surface = self
@@ -155,6 +168,18 @@ impl Engine {
         // разрешение генерации подгоняем под экран (с учётом плотности)
         self.recipe.output.width = width.max(16);
         self.recipe.output.height = height.max(16);
+        Ok(())
+    }
+
+    /// Заменить рецепт на лету (превью и смена настроек без пересоздания GPU).
+    fn set_recipe(&mut self, toml: &str) -> Result<()> {
+        let mut recipe = Recipe::from_toml(toml)?;
+        if let Some(config) = &self.config {
+            recipe.output.width = config.width;
+            recipe.output.height = config.height;
+        }
+        recipe.animation.enabled = true;
+        self.recipe = recipe;
         Ok(())
     }
 
@@ -425,4 +450,109 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeBindAudio<'loca
             .map(|(_, c)| c.clone())
     };
     let _ = with_engine(engine as u64, |e| e.capture = cap);
+}
+
+// ---------------------------------------------------------------- оффскрин
+
+/// Отрисовать кадр в RGBA-байты. Используется для миниатюр и статичных обоев.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeRenderArgb<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JObject,
+    toml: jni::objects::JString<'local>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    time: jdouble,
+) -> jni::objects::JIntArray<'local> {
+    let empty = || jni::objects::JIntArray::default();
+
+    let toml: String = match env.get_string(&toml) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            log(&mut env, &format!("nativeRenderArgb: bad toml {e}"));
+            return empty();
+        }
+    };
+
+    let w = width.clamp(16, 4096) as u32;
+    let h = height.clamp(16, 4096) as u32;
+    // для миниатюр отключаем тяжёлое размытие — визуально неотличимо, но в разы быстрее
+    let thumb = w <= 512 && h <= 512;
+
+    let mut recipe = match Recipe::from_toml(&toml) {
+        Ok(r) => r,
+        Err(e) => {
+            log(&mut env, &format!("nativeRenderArgb: {e}"));
+            return empty();
+        }
+    };
+    recipe.output.width = w;
+    recipe.output.height = h;
+    if thumb && recipe.blur.radius > 0.0 {
+        recipe.blur.radius = (recipe.blur.radius * 0.25).max(1.0);
+        recipe.blur.iterations = 1;
+    }
+
+    let bytes = {
+        let mut guard = OFFSCREEN.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            match Gpu::new_headless().and_then(|g| Renderer::new(g, w, h)) {
+                Ok(r) => *guard = Some(r),
+                Err(e) => {
+                    log(&mut env, &format!("nativeRenderArgb: gpu {e}"));
+                    return empty();
+                }
+            }
+        }
+        let renderer = guard.as_mut().unwrap();
+        match renderer.render_with_audio(&recipe, &AudioState::default(), time as f32) {
+            Ok(px) => px,
+            Err(e) => {
+                log(&mut env, &format!("nativeRenderArgb: render {e}"));
+                return empty();
+            }
+        }
+    };
+
+    // RGBA -> ARGB (int), как ждёт Bitmap.createBitmap
+    let mut argb = Vec::with_capacity((w * h) as usize);
+    for chunk in bytes.chunks_exact(4) {
+        let a = chunk[3] as u32;
+        let r = chunk[0] as u32;
+        let g = chunk[1] as u32;
+        let b = chunk[2] as u32;
+        argb.push(((a << 24) | (r << 16) | (g << 8) | b) as i32);
+    }
+
+    match env.new_int_array(argb.len() as i32) {
+        Ok(arr) => {
+            if env.set_int_array_region(&arr, 0, &argb).is_err() {
+                return empty();
+            }
+            arr
+        }
+        Err(_) => empty(),
+    }
+}
+
+/// Обновить рецепт у запущенного движка обоев.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeSetRecipe<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JObject,
+    handle: jlong,
+    toml: jni::objects::JString<'local>,
+) -> jni::sys::jboolean {
+    let toml: String = match env.get_string(&toml) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    match with_engine(handle as u64, |e| e.set_recipe(&toml)) {
+        Some(Ok(())) => 1,
+        Some(Err(e)) => {
+            log(&mut env, &format!("setRecipe: {e}"));
+            0
+        }
+        None => 0,
+    }
 }

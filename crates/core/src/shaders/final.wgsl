@@ -33,7 +33,12 @@ fn fs_final(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
         col = col * clamp(v, 0.0, 1.0);
     }
 
-    var out_col = srgb_encode(col);
+    // На Android/окне цель может быть уже в sRGB — тогда повторно не кодируем,
+    // иначе получается пересвет и полосы на градиентах.
+    var out_col = col;
+    if (P.encode_srgb > 0.5) {
+        out_col = srgb_encode(col);
+    }
 
     // bloom: мягкое свечение из размытой копии
     if (P.bloom_strength > 0.0) {
@@ -41,7 +46,11 @@ fn fs_final(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
         let bl = dot(b, vec3<f32>(0.2126, 0.7152, 0.0722));
         // добавляем только яркие участки
         let mask = smoothstep(0.35, 0.95, bl);
-        out_col = out_col + srgb_encode(b) * mask * P.bloom_strength;
+        var bloom_col = b;
+        if (P.encode_srgb > 0.5) {
+            bloom_col = srgb_encode(b);
+        }
+        out_col = out_col + bloom_col * mask * P.bloom_strength;
     }
 
     // зерно (уже в sRGB-домене, чтобы быть равномерным в тенях)

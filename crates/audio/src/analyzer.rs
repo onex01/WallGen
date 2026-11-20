@@ -204,7 +204,7 @@ impl Analyzer {
         ];
 
         // --- AGC: держим пики в разумных пределах
-        let decay = 0.995;
+        let decay = 0.985;
         for i in 0..3 {
             self.band_peak[i] = (self.band_peak[i] * decay).max(raw[i]).max(0.004);
         }
@@ -212,10 +212,16 @@ impl Analyzer {
         self.level_peak = (self.level_peak * decay).max(total_raw).max(0.004);
 
         let norm = |x: f32, peak: f32| -> f32 {
-            let base = if self.auto_gain { peak } else { 0.25 };
+            // Автогромкость: пик запоминается, но усиление не выводит в «кипение».
+            // Целимся в 0.8 от пика — остаётся запас для вспышек на бит.
+            let base = if self.auto_gain {
+                (peak * 1.15).max(0.01)
+            } else {
+                0.25
+            };
             let v = (x / base).clamp(0.0, 1.0);
-            // перцептивная кривая: тихое всё равно видно
-            v.powf(0.65) * self.gain
+            // перцептивная кривая + небольшой «потолок»
+            (v.powf(1.15) * 0.85 * self.gain).min(1.0)
         };
 
         let target = [

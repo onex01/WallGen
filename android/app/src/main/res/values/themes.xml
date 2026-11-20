@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Wallgen" parent="Theme.AppCompat.NoActionBar">
-        <item name="android:windowBackground">#FF101014</item>
-        <item name="android:statusBarColor">#FF101014</item>
+    <style name="Theme.Wallgen" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">#FF0E0E12</item>
+        <item name="android:statusBarColor">#FF0E0E12</item>
+        <item name="android:navigationBarColor">#FF0E0E12</item>
+        <item name="colorPrimary">#FF7B68EE</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorSecondary">#FF9D8CFF</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
