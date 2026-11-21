@@ -15,7 +15,7 @@ use jni::objects::JObject;
 use jni::sys::{jdouble, jfloat, jlong};
 use jni::JNIEnv;
 use wallgen_audio::ExternalCapture;
-use wallgen_core::render::{AudioState, Renderer};
+use wallgen_core::render::{AudioState, RenderOptions, Renderer};
 use wallgen_core::{raw_window_handle, wgpu, Gpu, Recipe};
 
 unsafe extern "C" {
@@ -62,6 +62,8 @@ static ENGINES: Mutex<Vec<(u64, Engine)>> = Mutex::new(Vec::new());
 
 /// Оффскрин-рендерер для превью, миниатюр и статичных обоев.
 static OFFSCREEN: Mutex<Option<Renderer>> = Mutex::new(None);
+/// Экономить память (телефоны с 2–3 ГБ ОЗУ).
+static LOW_MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEXT_ID: Mutex<u64> = Mutex::new(1);
 
 fn store(engine: Engine) -> u64 {
@@ -85,12 +87,17 @@ fn remove_engine(handle: u64) {
 }
 
 impl Engine {
-    fn new(recipe: Recipe) -> Result<Self> {
+    fn new(recipe: Recipe, low_memory: bool) -> Result<Self> {
         // На Android поверхности нужен display handle — передаём его явно.
         let gpu = Gpu::new_with_display(raw_window_handle::RawDisplayHandle::Android(
             raw_window_handle::AndroidDisplayHandle::new(),
         ))?;
-        let renderer = Renderer::new(gpu, recipe.output.width, recipe.output.height)?;
+        let renderer = Renderer::new_with_options(
+            gpu,
+            recipe.output.width,
+            recipe.output.height,
+            RenderOptions { low_memory },
+        )?;
         Ok(Self {
             renderer,
             recipe,
@@ -171,6 +178,36 @@ impl Engine {
         Ok(())
     }
 
+    /// Интервал между кадрами в миллисекундах с учётом `[power]`.
+    ///
+    /// Kotlin спрашивает это вместо жёстких 16 мс — иначе телефон всегда
+    /// рендерит 60 fps и греется.
+    fn frame_interval_ms(&self, powersave: bool) -> i32 {
+        use wallgen_core::recipe::{PowerAction, PowerCondition};
+        let p = &self.recipe.power;
+        let mut fps = if powersave {
+            p.fps_powersave
+        } else {
+            p.fps_active
+        };
+        for rule in &p.rules {
+            if !powersave {
+                continue;
+            }
+            match (&rule.when, &rule.action) {
+                (
+                    PowerCondition::OnBattery | PowerCondition::Silence,
+                    PowerAction::Throttle,
+                ) => fps = fps.min(p.fps_powersave),
+                (_, PowerAction::SetFps(v)) => fps = fps.min(*v),
+                _ => {}
+            }
+        }
+        let lo = p.fps_min.min(p.fps_max).max(1);
+        let fps = fps.clamp(lo, p.fps_max.max(1));
+        (1000 / fps.max(1)) as i32
+    }
+
     /// Заменить рецепт на лету (превью и смена настроек без пересоздания GPU).
     fn set_recipe(&mut self, toml: &str) -> Result<()> {
         let mut recipe = Recipe::from_toml(toml)?;
@@ -235,6 +272,7 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeCreate<'local>(
     mut env: JNIEnv<'local>,
     _class: JObject,
     config: jni::objects::JString<'local>,
+    low_memory: jni::sys::jboolean,
 ) -> jlong {
     let toml: String = match env.get_string(&config) {
         Ok(s) => s.into(),
@@ -249,7 +287,7 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeCreate<'local>(
         }
     };
 
-    match Engine::new(recipe) {
+    match Engine::new(recipe, low_memory != 0) {
         Ok(engine) => store(engine) as jlong,
         Err(e) => {
             log(&mut env, &format!("wallgen: init failed: {e}"));
@@ -277,6 +315,19 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeAttachSurface<'
             0
         }
     }
+}
+
+/// Интервал кадра в миллисекундах: 0 — рисовать не нужно.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeFrameIntervalMs<'local>(
+    _env: JNIEnv<'local>,
+    _class: JObject,
+    handle: jlong,
+    powersave: jni::sys::jboolean,
+) -> jni::sys::jint {
+    with_engine(handle as u64, |e| e.frame_interval_ms(powersave != 0))
+        .unwrap_or(16)
+        .max(0)
 }
 
 #[unsafe(no_mangle)]
@@ -425,6 +476,23 @@ pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeSpectrum<'local>(
     }
 }
 
+/// Обновить параметры сглаживания и усиления анализатора.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeSetBehaviour<'local>(
+    _env: JNIEnv<'local>,
+    _class: JObject,
+    handle: jlong,
+    attack: jfloat,
+    release: jfloat,
+    auto_gain: jni::sys::jboolean,
+    gain: jfloat,
+) {
+    let list = CAPTURES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, cap)) = list.iter().find(|(id, _)| *id == handle as u64) {
+        cap.set_full_behaviour(attack, release, auto_gain != 0, gain);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wallgen_live_AudioBridge_nativeDestroy<'local>(
     _env: JNIEnv<'local>,
@@ -496,7 +564,10 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeRenderArgb<'loc
     let bytes = {
         let mut guard = OFFSCREEN.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            match Gpu::new_headless().and_then(|g| Renderer::new(g, w, h)) {
+            let low = LOW_MEMORY.load(std::sync::atomic::Ordering::Relaxed);
+            match Gpu::new_headless().and_then(|g| {
+                Renderer::new_with_options(g, w, h, RenderOptions { low_memory: low })
+            }) {
                 Ok(r) => *guard = Some(r),
                 Err(e) => {
                     log(&mut env, &format!("nativeRenderArgb: gpu {e}"));
@@ -533,6 +604,19 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeRenderArgb<'loc
         }
         Err(_) => empty(),
     }
+}
+
+/// Задать режим экономии памяти для оффскрин-рендера (превью, миниатюры).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeSetLowMemory<'local>(
+    _env: JNIEnv<'local>,
+    _class: JObject,
+    low: jni::sys::jboolean,
+) {
+    LOW_MEMORY.store(low != 0, std::sync::atomic::Ordering::Relaxed);
+    // сбрасываем кэш, чтобы следующий кадр создался в новом формате
+    let mut guard = OFFSCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
 }
 
 /// Обновить рецепт у запущенного движка обоев.

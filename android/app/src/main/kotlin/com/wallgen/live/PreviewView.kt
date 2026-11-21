@@ -21,6 +21,13 @@ class PreviewView(context: Context) : ImageView(context) {
 
     private var worker: Thread? = null
 
+    /**
+     * Номер поколения: старый поток обязан выйти, даже если новый уже запущен
+     * и общий флаг [running] снова true. Иначе потоки копятся и жгут батарею.
+     */
+    @Volatile
+    private var generation = 0
+
     @Volatile
     private var pendingToml: String? = null
 
@@ -36,6 +43,22 @@ class PreviewView(context: Context) : ImageView(context) {
     /** Кадров в секунду предпросмотра. */
     var targetFps: Int = 15
 
+    /** Максимальная сторона кадра предпросмотра: меньше — дешевле. */
+    var maxSide: Float = 420f
+
+    /** Пауза, когда экран приложения не виден. */
+    @Volatile
+    private var active = true
+
+    fun setActive(value: Boolean) {
+        active = value
+    }
+
+    fun setQuality(maxSidePx: Float, fps: Int) {
+        maxSide = maxSidePx
+        targetFps = fps
+    }
+
     var onFps: ((Int) -> Unit)? = null
 
     init {
@@ -49,7 +72,6 @@ class PreviewView(context: Context) : ImageView(context) {
     /** Сообщить размеры карточки, чтобы рендерить в тех же пропорциях. */
     fun setFrameSize(widthPx: Int, heightPx: Int) {
         if (widthPx <= 0 || heightPx <= 0) return
-        val maxSide = 420f
         val k = minOf(maxSide / widthPx, maxSide / heightPx, 1f)
         renderWidth = (widthPx * k).toInt().coerceAtLeast(64)
         renderHeight = (heightPx * k).toInt().coerceAtLeast(64)
@@ -76,28 +98,35 @@ class PreviewView(context: Context) : ImageView(context) {
     private fun start() {
         if (worker != null) return
         running = true
-        worker = Thread({ loop() }, "wallgen-preview").also { it.start() }
+        generation += 1
+        val gen = generation
+        worker = Thread({ loop(gen) }, "wallgen-preview").also { it.start() }
     }
 
     private fun stop() {
         running = false
+        generation += 1
         worker?.join(900)
         worker = null
     }
 
-    private fun loop() {
+    private fun loop(gen: Int) {
         var waited = 0
-        while (running && pendingToml == null && waited < 4000) {
+        while (running && gen == generation && pendingToml == null && waited < 4000) {
             Thread.sleep(25)
             waited += 25
         }
-        if (!running) return
+        if (!running || gen != generation) return
 
         var frames = 0
         var fpsStart = System.nanoTime()
         var last = 0L
 
-        while (running) {
+        while (running && gen == generation) {
+            if (!active) {
+                Thread.sleep(120)
+                continue
+            }
             val toml = pendingToml ?: break
             val now = System.nanoTime()
             if (last == 0L) last = now

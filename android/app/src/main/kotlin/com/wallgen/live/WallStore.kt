@@ -10,6 +10,7 @@ object WallStore {
     private const val KEY_TEMPLATE = "template"
     private const val KEY_AUDIO = "audio_enabled"
     private const val KEY_SAVED_AT = "saved_at"
+    private const val KEY_LOW_MEMORY = "low_memory"
 
     fun recipe(context: Context): WallRecipe {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -26,31 +27,7 @@ object WallStore {
 
     fun save(context: Context, recipe: WallRecipe, templateSlug: String?) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val o = JSONObject().apply {
-            put("generator", recipe.generator)
-            put("variant", recipe.variant)
-            put("seed", recipe.seed)
-            put("scale", recipe.scale.toDouble())
-            put("warp", recipe.warp.toDouble())
-            put("detail", recipe.detail.toDouble())
-            put("contrast", recipe.contrast.toDouble())
-            put("bands", recipe.bands.toDouble())
-            put("gloss", recipe.gloss.toDouble())
-            put("palette", recipe.palette)
-            put("custom", recipe.customColors)
-            put("reverse", recipe.reverse)
-            put("noise", recipe.noise.toDouble())
-            put("blur", recipe.blur.toDouble())
-            put("vignette", recipe.vignette.toDouble())
-            put("bloom", recipe.bloom.toDouble())
-            put("chromatic", recipe.chromatic.toDouble())
-            put("saturation", recipe.saturation.toDouble())
-            put("brightness", recipe.brightness.toDouble())
-            put("speed", recipe.speed.toDouble())
-            put("fps_active", recipe.fpsActive)
-            put("fps_powersave", recipe.fpsPowersave)
-        }
-        val editor = prefs.edit().putString(KEY_RECIPE, o.toString())
+        val editor = prefs.edit().putString(KEY_RECIPE, recipe.toJson().toString())
         if (templateSlug != null) editor.putString(KEY_TEMPLATE, templateSlug)
         editor.putLong(KEY_SAVED_AT, System.currentTimeMillis())
         editor.apply()
@@ -67,6 +44,16 @@ object WallStore {
     fun setAudioEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUDIO, enabled).apply()
+    }
+
+    /** Режим экономии памяти (слабые устройства). */
+    fun lowMemory(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOW_MEMORY, false)
+
+    fun setLowMemory(context: Context, low: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_LOW_MEMORY, low).apply()
     }
 
     /** Сообщить запущенным обоям, что настройки изменились. */

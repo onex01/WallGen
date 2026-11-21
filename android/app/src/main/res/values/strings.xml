@@ -2,4 +2,141 @@
 <resources>
     <string name="app_name">wallgen</string>
     <string name="wallpaper_description">Живые абстрактные обои с реакцией на музыку</string>
+
+    <!-- вкладки -->
+    <string name="tab_templates">Шаблоны</string>
+    <string name="tab_settings">Настройка</string>
+    <string name="subtab_appearance">Вид</string>
+    <string name="subtab_effects">Эффекты</string>
+    <string name="subtab_audio">Звук</string>
+    <string name="subtab_power">Энергия</string>
+
+    <!-- пресеты -->
+    <string name="section_presets">Пресеты качества</string>
+    <string name="preset_economy">Экономия</string>
+    <string name="preset_balance">Баланс</string>
+    <string name="preset_maximum">Максимум</string>
+    <string name="preset_economy_hint">Меньше нагрев и расход, мягче картинка</string>
+    <string name="preset_balance_hint">Компромисс для повседневного использования</string>
+    <string name="preset_maximum_hint">Полное разрешение и плавность</string>
+
+    <!-- генератор и форма -->
+    <string name="section_generator">Генератор</string>
+    <string name="section_shape">Форма</string>
+    <string name="label_scale">Масштаб</string>
+    <string name="label_warp">Искажение</string>
+    <string name="label_bands">Слои / плотность</string>
+    <string name="label_gloss">Глянец</string>
+    <string name="label_detail">Детализация</string>
+    <string name="label_contrast">Контраст</string>
+
+    <!-- цвет -->
+    <string name="section_color">Цвет</string>
+    <string name="label_custom_colors">Свои цвета</string>
+    <string name="label_custom_hint">#ff0066,#220044,#00ccff</string>
+    <string name="label_reverse">Инвертировать палитру</string>
+
+    <!-- эффекты -->
+    <string name="section_effects">Эффекты</string>
+    <string name="label_blur">Размытие</string>
+    <string name="label_noise">Зерно</string>
+    <string name="label_noise_size">Размер зерна</string>
+    <string name="label_vignette">Виньетка</string>
+    <string name="label_bloom">Свечение</string>
+    <string name="label_chromatic">Аберрация</string>
+    <string name="label_saturation">Насыщенность</string>
+    <string name="label_brightness">Яркость</string>
+    <string name="label_hue_shift">Сдвиг тона</string>
+    <string name="label_dither">Дизеринг (без полос)</string>
+
+    <!-- звук -->
+    <string name="section_audio">Реакция на музыку</string>
+    <string name="audio_switch">Реагировать на музыку приложений</string>
+    <string name="label_gain">Усиление</string>
+    <string name="label_attack">Сглаживание (атака)</string>
+    <string name="label_release">Сглаживание (спад)</string>
+    <string name="label_bass_speed">Бас → скорость</string>
+    <string name="label_beat_flash">Вспышка на бит</string>
+    <string name="label_treble_detail">Высокие → детали</string>
+    <string name="label_auto_gain">Автогромкость</string>
+    <string name="audio_requires_android10">Захват звука приложений требует Android 10+</string>
+    <string name="audio_enabled">Захват звука из приложений включён</string>
+    <string name="audio_denied">Разрешение на захват звука не выдано</string>
+    <string name="audio_listening">Слушаю звук приложений</string>
+    <string name="audio_unavailable">Звук пока недоступен</string>
+    <string name="audio_stopped">Захват звука выключен</string>
+
+    <!-- энергия -->
+    <string name="section_power">Энергосбережение</string>
+    <string name="label_fps_active">Активный режим, FPS</string>
+    <string name="label_fps_powersave">Экономия, FPS</string>
+    <string name="label_fps_min">Минимум, FPS</string>
+    <string name="label_fps_max">Максимум, FPS</string>
+    <string name="label_adaptive">Адаптивное разрешение</string>
+    <string name="label_resolution_scale">Масштаб рендера</string>
+    <string name="label_rules">Правила</string>
+    <string name="btn_add_rule">+ Добавить правило</string>
+    <string name="btn_reset_rules">Вернуть стандартные</string>
+    <string name="rule_seconds">Секунды</string>
+    <string name="rule_fps">FPS</string>
+    <string name="power_current_fps">Сейчас: %1$d кадров/с</string>
+
+    <!-- прочее -->
+    <string name="section_misc">Прочее</string>
+    <string name="label_seed">Сид</string>
+    <string name="btn_random_seed">Другой</string>
+    <string name="label_speed">Скорость анимации</string>
+    <string name="label_animation">Анимировать</string>
+
+    <!-- кнопки -->
+    <string name="btn_static">Статичные обои</string>
+    <string name="btn_live">Живые обои</string>
+    <string name="btn_png">PNG</string>
+
+    <!-- статусы -->
+    <string name="status_template">Шаблон: %1$s</string>
+    <string name="status_rendering_static">Рендер статичных обоев…</string>
+    <string name="status_render_failed">Не удалось отрисовать</string>
+    <string name="status_static_set">Статичные обои установлены (%1$s)</string>
+    <string name="status_static_failed">Не удалось установить обои (%1$s)</string>
+    <string name="status_live_started">Живые обои запущены</string>
+    <string name="status_live_audio_hint">Живые обои: включите звук переключателем ниже</string>
+    <string name="status_saving_png">Сохраняю PNG…</string>
+    <string name="status_saved_gallery">Сохранено в галерею: Pictures/wallgen</string>
+    <string name="status_save_failed">Не удалось сохранить</string>
+    <string name="status_preset">Пресет: %1$s</string>
+
+    <!-- условия и действия правил -->
+    <string-array name="rule_conditions">
+        <item>На батарее</item>
+        <item>Тишина</item>
+        <item>Экран выключен</item>
+        <item>Заблокировано</item>
+        <item>Окно скрыто</item>
+        <item>Нет ввода</item>
+        <item>Полный экран</item>
+        <item>Перекрыто</item>
+    </string-array>
+    <string-array name="rule_condition_keys">
+        <item>on_battery</item>
+        <item>silence</item>
+        <item>screen_off</item>
+        <item>locked</item>
+        <item>hidden</item>
+        <item>idle</item>
+        <item>fullscreen_app</item>
+        <item>occluded</item>
+    </string-array>
+    <string-array name="rule_actions">
+        <item>Пауза</item>
+        <item>Энергосбережение</item>
+        <item>Задать FPS</item>
+        <item>Снизить разрешение</item>
+    </string-array>
+    <string-array name="rule_action_keys">
+        <item>pause</item>
+        <item>throttle</item>
+        <item>set_fps</item>
+        <item>reduce_resolution</item>
+    </string-array>
 </resources>

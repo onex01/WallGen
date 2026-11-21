@@ -29,6 +29,11 @@ pub fn run(config: LiveConfig) -> Result<()> {
     }
 
     if !config.quiet {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            eprintln!(
+                "внимание: сессия Wayland без wlr-layer-shell (GNOME).\n                 Окно будет обычным и не ляжет под иконки.\n                 Живые обои работают на KDE Plasma, Sway, Hyprland или в сессии X11."
+            );
+        }
         println!("живые обои X11 запущены");
     }
 

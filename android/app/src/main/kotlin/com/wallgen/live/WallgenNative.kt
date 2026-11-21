@@ -10,9 +10,14 @@ object WallgenNative {
         System.loadLibrary("wallgen_android")
     }
 
-    /** Создать движок из TOML-рецепта. Возвращает 0 при ошибке. */
+    /**
+     * Создать движок из TOML-рецепта. Возвращает 0 при ошибке.
+     *
+     * [lowMemory] включает рабочие текстуры `Rgba8Unorm` вместо `Rgba16Float` —
+     * вдвое меньше видеопамяти на слабых устройствах.
+     */
     @JvmStatic
-    external fun nativeCreate(recipeToml: String): Long
+    external fun nativeCreate(recipeToml: String, lowMemory: Boolean): Long
 
     /** Привязать `android.view.Surface`. */
     @JvmStatic
@@ -25,6 +30,14 @@ object WallgenNative {
     /** Нарисовать кадр в момент времени [timeSeconds]. */
     @JvmStatic
     external fun nativeDraw(handle: Long, timeSeconds: Double)
+
+    /**
+     * Интервал между кадрами в миллисекундах с учётом `[power]`.
+     *
+     * [powersave] — телефон в режиме экономии или на низком заряде.
+     */
+    @JvmStatic
+    external fun nativeFrameIntervalMs(handle: Long, powersave: Boolean): Int
 
     /** Источник звука: 0 — отвязать. */
     @JvmStatic
@@ -48,6 +61,10 @@ object WallgenNative {
         time: Double,
     ): IntArray
 
+    /** Экономить видеопамять в оффскрин-рендере. */
+    @JvmStatic
+    external fun nativeSetLowMemory(low: Boolean)
+
     /** Освободить движок. */
     @JvmStatic
     external fun nativeDestroy(handle: Long)
@@ -62,6 +79,16 @@ object AudioBridge {
     /** Подать PCM 16-бит interleaved. */
     @JvmStatic
     external fun nativeFeed(handle: Long, samples: ShortArray, channels: Int)
+
+    /** Обновить сглаживание, автогромкость и усиление. */
+    @JvmStatic
+    external fun nativeSetBehaviour(
+        handle: Long,
+        attack: Float,
+        release: Float,
+        autoGain: Boolean,
+        gain: Float,
+    )
 
     /** [bass, mid, treble, level, beat, beatPhase, silence] */
     @JvmStatic

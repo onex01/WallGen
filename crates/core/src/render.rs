@@ -209,7 +209,13 @@ pub struct Renderer {
     padded_row: u32,
 
     bgl: wgpu::BindGroupLayout,
-    generators: HashMap<GeneratorKind, wgpu::RenderPipeline>,
+    /// Модуль с общими функциями, blur и final — не зависит от генератора.
+    common_module: wgpu::ShaderModule,
+    /// Пайплайн активного генератора: создаётся лениво.
+    ///
+    /// На телефонах компиляция всех 14 генераторов занимает ~10 секунд,
+    /// поэтому собираем только тот, который реально рисуется.
+    generator_pipeline: Option<(GeneratorKind, wgpu::RenderPipeline)>,
     blur_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     /// Пайплайн апскейла под конкретный формат поверхности (Android/окно).
@@ -360,39 +366,20 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let mut source = String::with_capacity(256 * 1024);
-        source.push_str(COMMON);
-        for s in [
-            GEN_RIBBON, GEN_MESH, GEN_MARBLE, GEN_NEON, GEN_CELESTIAL, GEN_GEOMETRY, GEN_NEBULA,
-            GEN_LIQUID, GEN_STRANDS, GEN_CONTOUR, GEN_WAVES, GEN_PRISM, GEN_HALFTONE, GEN_SPIRAL,
-        ] {
-            source.push_str(s);
-        }
-        source.push_str(BLUR);
-        source.push_str(FINAL);
-
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("wallgen-shaders"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+        // Общий модуль: только blur и final. Он маленький и компилируется быстро.
+        let mut common_source = String::with_capacity(32 * 1024);
+        common_source.push_str(COMMON);
+        common_source.push_str(BLUR);
+        common_source.push_str(FINAL);
+        let common_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wallgen-common"),
+            source: wgpu::ShaderSource::Wgsl(common_source.into()),
         });
 
-        let mut generators = HashMap::new();
-        for kind in GeneratorKind::ALL {
-            let p = create_pipeline(
-                device,
-                &layout,
-                &module,
-                kind.shader_entry(),
-                work_format,
-                kind.name(),
-            );
-            generators.insert(kind, p);
-        }
-
         let blur_pipeline =
-            create_pipeline(device, &layout, &module, "fs_blur", work_format, "blur");
+            create_pipeline(device, &layout, &common_module, "fs_blur", work_format, "blur");
         let final_pipeline =
-            create_pipeline(device, &layout, &module, "fs_final", OUT_FORMAT, "final");
+            create_pipeline(device, &layout, &common_module, "fs_final", OUT_FORMAT, "final");
 
         let (tex_a, view_a) = work_texture(device, width, height, "work-a", work_format);
         let (tex_b, view_b) = work_texture(device, width, height, "work-b", work_format);
@@ -427,7 +414,8 @@ impl Renderer {
             readback: None,
             padded_row,
             bgl,
-            generators,
+            common_module,
+            generator_pipeline: None,
             blur_pipeline,
             final_pipeline,
             blit_pipelines: HashMap::new(),
@@ -493,6 +481,8 @@ impl Renderer {
             anyhow::bail!("размер {w}x{h} превышает лимит GPU {max}");
         }
         self.ensure_size(w, h);
+        // пайплайн генератора компилируем один раз (на телефоне это дорого)
+        self.ensure_generator(recipe.generator.kind);
         // буфер чтения нужен только для PNG/превью — создаём по требованию
         if self.readback.is_none() {
             self.readback = Some(readback_buffer(&self.gpu.device, self.padded_row, h));
@@ -562,8 +552,9 @@ impl Renderer {
         });
 
         let gen_pipeline = self
-            .generators
-            .get(&recipe.generator.kind)
+            .generator_pipeline
+            .as_ref()
+            .map(|(_, p)| p)
             .context("нет пайплайна для генератора")?;
 
         draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
@@ -675,8 +666,9 @@ impl Renderer {
         // радиус размытия задан в пикселях полного кадра
         inner.blur.radius *= scale;
 
-        // пайплайн под формат поверхности создаём до заимствований
+        // пайплайны создаём до заимствований device/queue
         self.ensure_blit_pipeline(format);
+        self.ensure_generator(inner.generator.kind);
 
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
@@ -756,8 +748,9 @@ impl Renderer {
         });
 
         let gen_pipeline = self
-            .generators
-            .get(&inner.generator.kind)
+            .generator_pipeline
+            .as_ref()
+            .map(|(_, p)| p)
             .context("нет пайплайна для генератора")?;
 
         draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
@@ -820,6 +813,37 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// Скомпилировать пайплайн генератора, если он ещё не собран.
+    ///
+    /// Модуль собирается из общего кода и одного генератора — это в разы
+    /// быстрее, чем компилировать все 14 сразу.
+    fn ensure_generator(&mut self, kind: GeneratorKind) {
+        if let Some((current, _)) = &self.generator_pipeline {
+            if *current == kind {
+                return;
+            }
+        }
+        let mut source = String::with_capacity(64 * 1024);
+        source.push_str(COMMON);
+        source.push_str(generator_source(kind));
+        let module = self
+            .gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("wallgen-generator"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let pipeline = create_pipeline(
+            &self.gpu.device,
+            &self.layout,
+            &module,
+            kind.shader_entry(),
+            self.work_format,
+            kind.name(),
+        );
+        self.generator_pipeline = Some((kind, pipeline));
+    }
+
     /// Пайплайн апскейла под формат поверхности (создаётся один раз на формат).
     fn ensure_blit_pipeline(&mut self, format: wgpu::TextureFormat) {
         if !self.blit_pipelines.contains_key(&format) {
@@ -843,6 +867,26 @@ impl Renderer {
             );
             self.blit_pipelines.insert(format, pipeline);
         }
+    }
+}
+
+/// Исходник одного генератора.
+fn generator_source(kind: GeneratorKind) -> &'static str {
+    match kind {
+        GeneratorKind::Ribbon => GEN_RIBBON,
+        GeneratorKind::Mesh => GEN_MESH,
+        GeneratorKind::Marble => GEN_MARBLE,
+        GeneratorKind::Neon => GEN_NEON,
+        GeneratorKind::Celestial => GEN_CELESTIAL,
+        GeneratorKind::Geometry => GEN_GEOMETRY,
+        GeneratorKind::Nebula => GEN_NEBULA,
+        GeneratorKind::Liquid => GEN_LIQUID,
+        GeneratorKind::Strands => GEN_STRANDS,
+        GeneratorKind::Contour => GEN_CONTOUR,
+        GeneratorKind::Waves => GEN_WAVES,
+        GeneratorKind::Prism => GEN_PRISM,
+        GeneratorKind::Halftone => GEN_HALFTONE,
+        GeneratorKind::Spiral => GEN_SPIRAL,
     }
 }
 

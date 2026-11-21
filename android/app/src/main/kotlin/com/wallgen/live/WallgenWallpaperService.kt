@@ -1,7 +1,11 @@
 package com.wallgen.live
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
@@ -13,9 +17,11 @@ import android.view.SurfaceHolder
  * Живые обои: `WallpaperService` + wgpu (Vulkan, с откатом на GLES).
  *
  * Энергосбережение:
- * - при потере видимости (`onVisibilityChanged(false)`) отрисовка останавливается;
- * - при выключенном/заблокированном экране кадры пропускаются;
- * - целевой FPS берётся из рецепта (`power.fps_active` / `fps_powersave`).
+ * - при потере видимости (`onVisibilityChanged(false)`) цикл останавливается;
+ * - при выключенном экране кадры пропускаются;
+ * - частота берётся из рецепта (`[power]`), а не жёстко 60 fps;
+ * - в режиме экономии энергии или при низком заряде — `fps_powersave`;
+ * - разрешение сцены задаёт `power.resolution_scale`.
  */
 class WallgenWallpaperService : WallpaperService() {
 
@@ -32,6 +38,10 @@ class WallgenWallpaperService : WallpaperService() {
         private var audioBound = 0L
         private var lastAudioCheck = 0L
         private var power: PowerManager? = null
+        private var battery: BatteryManager? = null
+        private var powersave = false
+        private var lastPowerCheck = 0L
+        private var drawTotalMs = 0.0
 
         @Volatile
         private var surfaceReady = false
@@ -44,64 +54,91 @@ class WallgenWallpaperService : WallpaperService() {
                     return
                 }
 
-                val pm = power ?: getSystemService(Context.POWER_SERVICE) as PowerManager
+                val now = System.nanoTime()
+
+                // экран выключен — не тратим батарею
+                val pm = power ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
                 power = pm
                 if (!pm.isInteractive) {
-                    // экран выключен — не тратим батарею
                     h.postDelayed(this, 500)
                     return
                 }
 
-                val now = System.nanoTime()
+                if (now - lastPowerCheck > 5_000_000_000L) {
+                    lastPowerCheck = now
+                    powersave = computePowersave(pm)
+                }
+
                 if (now - lastAudioCheck > 1_000_000_000L) {
                     lastAudioCheck = now
                     val current = AudioBridge.currentHandle
                     if (current != audioBound) {
                         WallgenNative.nativeBindAudio(handle, current)
                         audioBound = current
+                        applyAudioBehaviour()
                     }
                 }
+
                 if (lastFrameNanos == 0L) lastFrameNanos = now
                 val dt = (now - lastFrameNanos) / 1_000_000_000.0
                 lastFrameNanos = now
                 timeSec += dt.coerceIn(0.0, 0.1)
 
+                val drawStart = System.nanoTime()
                 try {
                     WallgenNative.nativeDraw(handle, timeSec)
-                    if (frames++ % 120 == 0) Log.i(TAG, "frames=$frames t=$timeSec")
+                    val drawMs = (System.nanoTime() - drawStart) / 1_000_000.0
+                    drawTotalMs += drawMs
+                    if (frames++ % 120 == 0) {
+                        val avg = drawTotalMs / 120.0
+                        drawTotalMs = 0.0
+                        Log.i(
+                            TAG,
+                            "frames=$frames t=${"%.1f".format(timeSec)} avgDraw=${"%.1f".format(avg)}ms powersave=$powersave",
+                        )
+                    }
                 } catch (t: Throwable) {
                     Log.e(TAG, "draw failed", t)
                     h.postDelayed(this, 1000)
                     return
                 }
-                h.postDelayed(this, FRAME_DELAY_MS)
+
+                // частоту задаёт ядро: учитывает fps_active/fps_powersave и правила.
+                // Вычитаем время кадра, иначе фактический FPS ниже целевого.
+                val interval = runCatching {
+                    WallgenNative.nativeFrameIntervalMs(handle, powersave)
+                }.getOrDefault(16).toLong().coerceIn(4L, 1000L)
+                val spentMs = (System.nanoTime() - now) / 1_000_000L
+                h.postDelayed(this, (interval - spentMs).coerceAtLeast(1L))
             }
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             Log.i(TAG, "engine onCreate")
             super.onCreate(surfaceHolder)
-            setOffsetNotificationsEnabled(true)
+            setOffsetNotificationsEnabled(false)
             setTouchEventsEnabled(false)
             surfaceHolder.setFormat(PixelFormat.OPAQUE)
 
-            val filter = android.content.IntentFilter(WallStore.ACTION_RECIPE_CHANGED)
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(recipeReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            val filter = IntentFilter(WallStore.ACTION_RECIPE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(recipeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 registerReceiver(recipeReceiver, filter)
             }
 
             val dm = resources.displayMetrics
+            val lowMemory = WallStore.lowMemory(this@WallgenWallpaperService)
             val toml = WallStore.recipeFor(
                 this@WallgenWallpaperService,
                 dm.widthPixels,
                 dm.heightPixels,
                 WallStore.audioEnabled(this@WallgenWallpaperService),
             )
-            Log.i(TAG, "creating native engine, ${dm.widthPixels}x${dm.heightPixels}")
-            handle = WallgenNative.nativeCreate(toml)
+            Log.i(TAG, "creating native engine, ${dm.widthPixels}x${dm.heightPixels} lowMem=$lowMemory")
+            WallgenNative.nativeSetLowMemory(lowMemory)
+            handle = WallgenNative.nativeCreate(toml, lowMemory)
             Log.i(TAG, "native handle=$handle")
             if (handle == 0L) {
                 Log.e(TAG, "не удалось создать движок обоев")
@@ -130,6 +167,7 @@ class WallgenWallpaperService : WallpaperService() {
             val audio = AudioBridge.currentHandle
             if (audio != 0L) WallgenNative.nativeBindAudio(handle, audio)
             audioBound = audio
+            applyAudioBehaviour()
             startLoop()
         }
 
@@ -151,7 +189,7 @@ class WallgenWallpaperService : WallpaperService() {
         }
 
         private val recipeReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            override fun onReceive(context: Context?, intent: Intent?) {
                 val h = handle
                 if (h == 0L) return
                 val dm = resources.displayMetrics
@@ -163,7 +201,36 @@ class WallgenWallpaperService : WallpaperService() {
                 )
                 runCatching { WallgenNative.nativeSetRecipe(h, toml) }
                     .onFailure { Log.w(TAG, "reload recipe: ${it.message}") }
+                applyAudioBehaviour()
             }
+        }
+
+        /** Передать анализатору параметры из рецепта. */
+        private fun applyAudioBehaviour() {
+            val audio = AudioBridge.currentHandle
+            if (audio == 0L) return
+            val recipe = WallStore.recipe(this@WallgenWallpaperService)
+            runCatching {
+                AudioBridge.nativeSetBehaviour(
+                    audio,
+                    recipe.audioAttack,
+                    recipe.audioRelease,
+                    recipe.autoGain,
+                    recipe.audioGain,
+                )
+            }
+        }
+
+        private fun computePowersave(pm: PowerManager): Boolean {
+            if (pm.isPowerSaveMode) return true
+            val bm = battery
+                ?: (getSystemService(Context.BATTERY_SERVICE) as? BatteryManager).also { battery = it }
+            if (bm != null) {
+                val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val charging = bm.isCharging
+                if (!charging && level in 0..20) return true
+            }
+            return false
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -203,6 +270,5 @@ class WallgenWallpaperService : WallpaperService() {
 
     companion object {
         private const val TAG = "wallgen"
-        private const val FRAME_DELAY_MS = 16L // до 60 fps, дальше ограничивает ядро
     }
 }

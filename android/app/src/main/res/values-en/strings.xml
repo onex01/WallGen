@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">wallgen</string>
+    <string name="wallpaper_description">Live abstract wallpapers that react to music</string>
+
+    <string name="tab_templates">Templates</string>
+    <string name="tab_settings">Settings</string>
+    <string name="subtab_appearance">Look</string>
+    <string name="subtab_effects">Effects</string>
+    <string name="subtab_audio">Audio</string>
+    <string name="subtab_power">Power</string>
+
+    <string name="section_presets">Quality presets</string>
+    <string name="preset_economy">Battery</string>
+    <string name="preset_balance">Balanced</string>
+    <string name="preset_maximum">Maximum</string>
+    <string name="preset_economy_hint">Less heat and drain, softer image</string>
+    <string name="preset_balance_hint">Everyday compromise</string>
+    <string name="preset_maximum_hint">Full resolution and smoothness</string>
+
+    <string name="section_generator">Generator</string>
+    <string name="section_shape">Shape</string>
+    <string name="label_scale">Scale</string>
+    <string name="label_warp">Warp</string>
+    <string name="label_bands">Layers / density</string>
+    <string name="label_gloss">Gloss</string>
+    <string name="label_detail">Detail</string>
+    <string name="label_contrast">Contrast</string>
+
+    <string name="section_color">Color</string>
+    <string name="label_custom_colors">Custom colors</string>
+    <string name="label_custom_hint">#ff0066,#220044,#00ccff</string>
+    <string name="label_reverse">Invert palette</string>
+
+    <string name="section_effects">Effects</string>
+    <string name="label_blur">Blur</string>
+    <string name="label_noise">Grain</string>
+    <string name="label_noise_size">Grain size</string>
+    <string name="label_vignette">Vignette</string>
+    <string name="label_bloom">Bloom</string>
+    <string name="label_chromatic">Chromatic aberration</string>
+    <string name="label_saturation">Saturation</string>
+    <string name="label_brightness">Brightness</string>
+    <string name="label_hue_shift">Hue shift</string>
+    <string name="label_dither">Dithering (no banding)</string>
+
+    <string name="section_audio">Music reaction</string>
+    <string name="audio_switch">React to app audio</string>
+    <string name="label_gain">Gain</string>
+    <string name="label_attack">Smoothing (attack)</string>
+    <string name="label_release">Smoothing (release)</string>
+    <string name="label_bass_speed">Bass → speed</string>
+    <string name="label_beat_flash">Beat flash</string>
+    <string name="label_treble_detail">Treble → detail</string>
+    <string name="label_auto_gain">Auto gain</string>
+    <string name="audio_requires_android10">App audio capture requires Android 10+</string>
+    <string name="audio_enabled">App audio capture enabled</string>
+    <string name="audio_denied">Audio capture permission denied</string>
+    <string name="audio_listening">Listening to app audio</string>
+    <string name="audio_unavailable">Audio is not available yet</string>
+    <string name="audio_stopped">Audio capture off</string>
+
+    <string name="section_power">Power saving</string>
+    <string name="label_fps_active">Active FPS</string>
+    <string name="label_fps_powersave">Power-save FPS</string>
+    <string name="label_fps_min">Min FPS</string>
+    <string name="label_fps_max">Max FPS</string>
+    <string name="label_adaptive">Adaptive resolution</string>
+    <string name="label_resolution_scale">Render scale</string>
+    <string name="label_rules">Rules</string>
+    <string name="btn_add_rule">+ Add rule</string>
+    <string name="btn_reset_rules">Reset to defaults</string>
+    <string name="rule_seconds">Seconds</string>
+    <string name="rule_fps">FPS</string>
+    <string name="power_current_fps">Now: %1$d fps</string>
+
+    <string name="section_misc">Misc</string>
+    <string name="label_seed">Seed</string>
+    <string name="btn_random_seed">Random</string>
+    <string name="label_speed">Animation speed</string>
+    <string name="label_animation">Animate</string>
+
+    <string name="btn_static">Static wallpaper</string>
+    <string name="btn_live">Live wallpaper</string>
+    <string name="btn_png">PNG</string>
+
+    <string name="status_template">Template: %1$s</string>
+    <string name="status_rendering_static">Rendering static wallpaper…</string>
+    <string name="status_render_failed">Render failed</string>
+    <string name="status_static_set">Static wallpaper set (%1$s)</string>
+    <string name="status_static_failed">Could not set wallpaper (%1$s)</string>
+    <string name="status_live_started">Live wallpaper started</string>
+    <string name="status_live_audio_hint">Live wallpaper: enable audio with the switch below</string>
+    <string name="status_saving_png">Saving PNG…</string>
+    <string name="status_saved_gallery">Saved to gallery: Pictures/wallgen</string>
+    <string name="status_save_failed">Could not save</string>
+    <string name="status_preset">Preset: %1$s</string>
+
+    <string-array name="rule_conditions">
+        <item>On battery</item>
+        <item>Silence</item>
+        <item>Screen off</item>
+        <item>Locked</item>
+        <item>Hidden</item>
+        <item>Idle</item>
+        <item>Fullscreen app</item>
+        <item>Occluded</item>
+    </string-array>
+    <string-array name="rule_condition_keys">
+        <item>on_battery</item>
+        <item>silence</item>
+        <item>screen_off</item>
+        <item>locked</item>
+        <item>hidden</item>
+        <item>idle</item>
+        <item>fullscreen_app</item>
+        <item>occluded</item>
+    </string-array>
+    <string-array name="rule_actions">
+        <item>Pause</item>
+        <item>Power save</item>
+        <item>Set FPS</item>
+        <item>Lower resolution</item>
+    </string-array>
+    <string-array name="rule_action_keys">
+        <item>pause</item>
+        <item>throttle</item>
+        <item>set_fps</item>
+        <item>reduce_resolution</item>
+    </string-array>
+</resources>

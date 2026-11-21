@@ -71,8 +71,13 @@ impl ExternalCapture {
     }
 
     pub fn set_behaviour(&self, attack: f32, release: f32) {
+        self.set_full_behaviour(attack, release, true, 1.0);
+    }
+
+    /// Полные настройки: сглаживание, автогромкость и усиление.
+    pub fn set_full_behaviour(&self, attack: f32, release: f32, auto_gain: bool, gain: f32) {
         if let Ok(mut a) = self.analyzer.lock() {
-            a.set_behaviour(attack, release, true, 1.0);
+            a.set_behaviour(attack, release, auto_gain, gain);
         }
     }
 }
