@@ -40,6 +40,41 @@ GENERATORS = {
     "spiral": ["galaxy", "vortex", "shell", "whirl"],
 }
 
+# Английские названия генераторов и вариантов — для локализации каталога.
+GENERATOR_NAMES = {
+    "ribbon": "Ribbons",
+    "mesh": "Mesh",
+    "marble": "Marble",
+    "neon": "Neon",
+    "celestial": "Space",
+    "geometry": "Geometry",
+    "nebula": "Nebula",
+    "liquid": "Liquid",
+    "strands": "Strands",
+    "contour": "Contour",
+    "waves": "Waves",
+    "prism": "Prism",
+    "halftone": "Halftone",
+    "spiral": "Spiral",
+}
+
+VARIANT_NAMES = {
+    "ribbon": ["Silk", "Glass", "Wave", "Fold"],
+    "mesh": ["Aurora", "Bloom", "Smoke", "Dawn"],
+    "marble": ["Ink", "Marble", "Oil", "Nebula"],
+    "neon": ["Contour", "Tubes", "Grid", "Pulse"],
+    "celestial": ["Planet", "Ring", "Eclipse", "Moon"],
+    "geometry": ["Grid", "Orbits", "Sacred", "Circuit"],
+    "nebula": ["Cosmic", "Smoke", "Dust", "Storm"],
+    "liquid": ["Blobs", "Gel", "Drops", "Metal"],
+    "strands": ["Fibers", "Veins", "Energy", "Silk"],
+    "contour": ["Topo", "Terrain", "Lines", "Glow"],
+    "waves": ["Ripples", "Interference", "Plasma", "Sea"],
+    "prism": ["Holo", "Spectrum", "Chrome", "Film"],
+    "halftone": ["Dots", "Lines", "Cross", "Hex"],
+    "spiral": ["Galaxy", "Vortex", "Shell", "Whirl"],
+}
+
 PALETTES = {
     "monty": ["#001f25", "#002f3b", "#003d4d", "#004f72", "#085c8f", "#1e86b8"],
     "violet": ["#020203", "#0e0c15", "#1e183b", "#382c67", "#5d4a97", "#8e78c4"],
@@ -67,18 +102,30 @@ def scalar(src: str, key: str, default=None):
         return value
 
 
+def english_name(generator: str, variant: int) -> str:
+    """Английское название вида «Space — Eclipse»."""
+    family = GENERATOR_NAMES.get(generator, generator.title())
+    variants = VARIANT_NAMES.get(generator, [])
+    if 0 <= variant < len(variants):
+        return f"{family} — {variants[variant]}"
+    return family
+
+
 def build_index() -> list[dict]:
     items: list[dict] = []
     for path in sorted(TEMPLATES.glob("*.toml")):
         src = path.read_text(encoding="utf-8")
         slug = path.stem
+        generator = scalar(src, "kind", "ribbon")
+        variant = int(scalar(src, "variant", 0))
         items.append(
             {
                 "slug": slug,
                 "name": scalar(src, "name", slug),
+                "name_en": english_name(generator, variant),
                 "category": scalar(src, "category", "flow"),
-                "generator": scalar(src, "kind", "ribbon"),
-                "variant": int(scalar(src, "variant", 0)),
+                "generator": generator,
+                "variant": variant,
                 "seed": int(scalar(src, "seed", 42)),
                 "scale": float(scalar(src, "scale", 1.0)),
                 "warp": float(scalar(src, "warp", 0.55)),

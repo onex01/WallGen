@@ -6,6 +6,7 @@ import org.json.JSONObject
 /** Один шаблон из каталога. */
 data class Template(
     val slug: String,
+    /** Название на языке системы (английское — если интерфейс не русский). */
     val name: String,
     val category: String,
     val recipe: WallRecipe,
@@ -26,13 +27,16 @@ object Catalog {
         templatesCache?.let { return it }
         val json = context.assets.open("index.json").bufferedReader().use { it.readText() }
         val array = org.json.JSONArray(json)
+        val russian = isRussian(context)
         val list = ArrayList<Template>(array.length())
         for (i in 0 until array.length()) {
             val o = array.getJSONObject(i)
+            val nameRu = o.optString("name", o.getString("slug"))
+            val nameEn = o.optString("name_en", nameRu)
             list.add(
                 Template(
                     slug = o.getString("slug"),
-                    name = o.getString("name"),
+                    name = if (russian) nameRu else nameEn,
                     category = o.getString("category"),
                     recipe = WallRecipe.fromJson(o),
                 )
@@ -76,4 +80,8 @@ object Catalog {
         "pattern" -> "Паттерны"
         else -> category
     }
+
+    /** Русский интерфейс? Тогда и названия шаблонов русские. */
+    private fun isRussian(context: Context): Boolean =
+        context.resources.configuration.locales.get(0)?.language == "ru"
 }
