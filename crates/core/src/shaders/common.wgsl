@@ -181,6 +181,12 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
 fn hue_rotate(c: vec3<f32>, turns: f32) -> vec3<f32> {
     let k = vec3<f32>(0.57735026919, 0.57735026919, 0.57735026919);
     let a = turns * 6.28318530718;

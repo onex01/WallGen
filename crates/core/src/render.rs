@@ -12,6 +12,7 @@ use crate::recipe::{GeneratorKind, Recipe};
 const COMMON: &str = include_str!("shaders/common.wgsl");
 const BLUR: &str = include_str!("shaders/blur.wgsl");
 const FINAL: &str = include_str!("shaders/final.wgsl");
+const BLIT: &str = include_str!("shaders/blit.wgsl");
 
 const GEN_RIBBON: &str = include_str!("shaders/gen/ribbon.wgsl");
 const GEN_MESH: &str = include_str!("shaders/gen/mesh.wgsl");
@@ -158,20 +159,40 @@ impl Params {
     }
 }
 
+/// Параметры создания рендерера.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    /// Экономить память: рабочие текстуры в `Rgba8Unorm` вместо `Rgba16Float`.
+    ///
+    /// Вдвое меньше видеопамяти, чуть менее точное размытие. Для телефонов
+    /// с 2–3 ГБ ОЗУ это заметная разница.
+    pub low_memory: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self { low_memory: false }
+    }
+}
+
 pub struct Renderer {
     pub gpu: Gpu,
     width: u32,
     height: u32,
+    /// Формат рабочих текстур (зависит от `low_memory`).
+    work_format: wgpu::TextureFormat,
 
     params_main: wgpu::Buffer,
     params_blur_h: wgpu::Buffer,
     params_blur_v: wgpu::Buffer,
     params_bloom_h: wgpu::Buffer,
     params_bloom_v: wgpu::Buffer,
+    params_blit: wgpu::Buffer,
 
     palette_tex: wgpu::Texture,
     palette_view: wgpu::TextureView,
     dummy_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
 
     tex_a: wgpu::Texture,
     view_a: wgpu::TextureView,
@@ -182,27 +203,44 @@ pub struct Renderer {
     out_tex: wgpu::Texture,
     out_view: wgpu::TextureView,
 
-    readback: wgpu::Buffer,
+    /// Буфер для чтения кадра на CPU. Создаётся только когда нужен:
+    /// живым обоям readback не требуется, а это десятки мегабайт.
+    readback: Option<wgpu::Buffer>,
     padded_row: u32,
 
     bgl: wgpu::BindGroupLayout,
     generators: HashMap<GeneratorKind, wgpu::RenderPipeline>,
     blur_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
-    /// Пайплайн финального прохода под конкретный формат поверхности (Android/окно).
-    surface_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// Пайплайн апскейла под конкретный формат поверхности (Android/окно).
+    blit_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
 }
 
 impl Renderer {
     pub fn new(gpu: Gpu, width: u32, height: u32) -> Result<Self> {
+        Self::new_with_options(gpu, width, height, RenderOptions::default())
+    }
+
+    pub fn new_with_options(
+        gpu: Gpu,
+        width: u32,
+        height: u32,
+        options: RenderOptions,
+    ) -> Result<Self> {
         let device = &gpu.device;
+        let work_format = if options.low_memory {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            WORK_FORMAT
+        };
 
         let params_main = uniform_buffer(device, "params-main");
         let params_blur_h = uniform_buffer(device, "params-blur-h");
         let params_blur_v = uniform_buffer(device, "params-blur-v");
         let params_bloom_h = uniform_buffer(device, "params-bloom-h");
         let params_bloom_v = uniform_buffer(device, "params-bloom-v");
+        let params_blit = uniform_buffer(device, "params-blit");
 
         let palette_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("palette-lut"),
@@ -255,6 +293,15 @@ impl Renderer {
         );
         let dummy_view = dummy.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("wallgen-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wallgen-bgl"),
             entries: &[
@@ -298,6 +345,12 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -330,36 +383,39 @@ impl Renderer {
                 &layout,
                 &module,
                 kind.shader_entry(),
-                WORK_FORMAT,
+                work_format,
                 kind.name(),
             );
             generators.insert(kind, p);
         }
 
-        let blur_pipeline = create_pipeline(device, &layout, &module, "fs_blur", WORK_FORMAT, "blur");
+        let blur_pipeline =
+            create_pipeline(device, &layout, &module, "fs_blur", work_format, "blur");
         let final_pipeline =
             create_pipeline(device, &layout, &module, "fs_final", OUT_FORMAT, "final");
 
-        let (tex_a, view_a) = work_texture(device, width, height, "work-a");
-        let (tex_b, view_b) = work_texture(device, width, height, "work-b");
-        let (glow_tex, glow_view) = work_texture(device, width, height, "glow");
+        let (tex_a, view_a) = work_texture(device, width, height, "work-a", work_format);
+        let (tex_b, view_b) = work_texture(device, width, height, "work-b", work_format);
+        let (glow_tex, glow_view) = work_texture(device, width, height, "glow", work_format);
         let (out_tex, out_view) = out_texture(device, width, height);
 
         let padded_row = padded_row(width);
-        let readback = readback_buffer(device, padded_row, height);
 
         Ok(Self {
             gpu,
             width,
             height,
+            work_format,
             params_main,
             params_blur_h,
             params_blur_v,
             params_bloom_h,
             params_bloom_v,
+            params_blit,
             palette_tex,
             palette_view,
             dummy_view,
+            sampler,
             tex_a,
             view_a,
             tex_b,
@@ -368,13 +424,13 @@ impl Renderer {
             glow_view,
             out_tex,
             out_view,
-            readback,
+            readback: None,
             padded_row,
             bgl,
             generators,
             blur_pipeline,
             final_pipeline,
-            surface_pipelines: HashMap::new(),
+            blit_pipelines: HashMap::new(),
             layout,
         })
     }
@@ -392,9 +448,10 @@ impl Renderer {
             return;
         }
         let device = &self.gpu.device;
-        let (a, va) = work_texture(device, width, height, "work-a");
-        let (b, vb) = work_texture(device, width, height, "work-b");
-        let (g, vg) = work_texture(device, width, height, "glow");
+        let fmt = self.work_format;
+        let (a, va) = work_texture(device, width, height, "work-a", fmt);
+        let (b, vb) = work_texture(device, width, height, "work-b", fmt);
+        let (g, vg) = work_texture(device, width, height, "glow", fmt);
         let (o, vo) = out_texture(device, width, height);
         self.tex_a = a;
         self.view_a = va;
@@ -405,7 +462,8 @@ impl Renderer {
         self.out_tex = o;
         self.out_view = vo;
         self.padded_row = padded_row(width);
-        self.readback = readback_buffer(device, self.padded_row, height);
+        // старый буфер чтения больше не подходит по размеру
+        self.readback = None;
         self.width = width;
         self.height = height;
     }
@@ -435,6 +493,10 @@ impl Renderer {
             anyhow::bail!("размер {w}x{h} превышает лимит GPU {max}");
         }
         self.ensure_size(w, h);
+        // буфер чтения нужен только для PNG/превью — создаём по требованию
+        if self.readback.is_none() {
+            self.readback = Some(readback_buffer(&self.gpu.device, self.padded_row, h));
+        }
 
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
@@ -531,7 +593,7 @@ impl Renderer {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &self.readback,
+                buffer: self.readback.as_ref().context("нет буфера чтения")?,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(self.padded_row),
@@ -547,7 +609,8 @@ impl Renderer {
 
         queue.submit(Some(enc.finish()));
 
-        let slice = self.readback.slice(..);
+        let readback = self.readback.as_ref().context("нет буфера чтения")?;
+        let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
@@ -569,12 +632,15 @@ impl Renderer {
                 .copy_from_slice(&data[src..src + row_bytes]);
         }
         drop(data);
-        self.readback.unmap();
+        readback.unmap();
 
         Ok(out)
     }
 
-    /// Отрисовать кадр непосредственно в текстуру-вид (поверхность окна/обоев).
+    /// Отрисовать кадр на поверхность окна/обоев.
+    ///
+    /// Сцена рисуется в разрешении `power.resolution_scale` (если включён
+    /// `adaptive_resolution`), затем апскейлится одним дешёвым проходом.
     /// Возвращает время, использованное для кадра.
     pub fn render_to_view(
         &mut self,
@@ -585,13 +651,37 @@ impl Renderer {
         format: wgpu::TextureFormat,
     ) -> Result<f32> {
         recipe.validate()?;
-        let (w, h) = (recipe.output.width, recipe.output.height);
-        self.ensure_size(w, h);
+
+        let (tw, th) = (recipe.output.width, recipe.output.height);
+        let max = self.gpu.max_dimension();
+        if tw > max || th > max {
+            anyhow::bail!("размер {tw}x{th} превышает лимит GPU {max}");
+        }
+
+        let scale = if recipe.power.adaptive_resolution {
+            recipe.power.resolution_scale.clamp(0.25, 1.0)
+        } else {
+            1.0
+        };
+        let rw = ((tw as f32 * scale).round() as u32).clamp(16, tw);
+        let rh = ((th as f32 * scale).round() as u32).clamp(16, th);
+
+        self.ensure_size(rw, rh);
+
+        // внутренний рецепт — в уменьшенном разрешении
+        let mut inner = recipe.clone();
+        inner.output.width = rw;
+        inner.output.height = rh;
+        // радиус размытия задан в пикселях полного кадра
+        inner.blur.radius *= scale;
+
+        // пайплайн под формат поверхности создаём до заимствований
+        self.ensure_blit_pipeline(format);
 
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
 
-        let lut = palette::lut_for(&recipe.colors.palette, recipe.colors.reverse)?;
+        let lut = palette::lut_for(&inner.colors.palette, inner.colors.reverse)?;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.palette_tex,
@@ -613,30 +703,36 @@ impl Renderer {
         );
 
         let time = Params::effective_time(recipe, t);
-        let mut main = Params::from_recipe(recipe, audio, time);
-        // Если цель в sRGB (поверхность окна/обоев), GPU сам сделает кодирование.
-        main.encode_srgb = if format.is_srgb() { 0.0 } else { 1.0 };
+        // финальный проход всегда пишет sRGB-байты во внутреннюю текстуру
+        let mut main = Params::from_recipe(&inner, audio, time);
+        main.encode_srgb = 1.0;
+
         let mut blur_h = main;
         let mut blur_v = main;
         blur_h.blur_dir = [1.0, 0.0];
         blur_v.blur_dir = [0.0, 1.0];
 
-        let bloom_on = recipe.post.bloom > 0.001;
+        let bloom_on = inner.post.bloom > 0.001;
         let mut bloom_h = main;
         let mut bloom_v = main;
         bloom_h.blur_dir = [1.0, 0.0];
         bloom_v.blur_dir = [0.0, 1.0];
         if bloom_on {
-            let base = (w.min(h) as f32) * 0.012;
+            let base = (rw.min(rh) as f32) * 0.012;
             bloom_h.blur_radius = base;
             bloom_v.blur_radius = base;
         }
+
+        let mut blit = main;
+        blit.resolution = [tw as f32, th as f32];
+        blit.encode_srgb = if format.is_srgb() { 1.0 } else { 0.0 };
 
         queue.write_buffer(&self.params_main, 0, bytemuck::bytes_of(&main));
         queue.write_buffer(&self.params_blur_h, 0, bytemuck::bytes_of(&blur_h));
         queue.write_buffer(&self.params_blur_v, 0, bytemuck::bytes_of(&blur_v));
         queue.write_buffer(&self.params_bloom_h, 0, bytemuck::bytes_of(&bloom_h));
         queue.write_buffer(&self.params_bloom_v, 0, bytemuck::bytes_of(&bloom_v));
+        queue.write_buffer(&self.params_blit, 0, bytemuck::bytes_of(&blit));
 
         let bg_gen = self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
         let bg_blur_h =
@@ -648,17 +744,12 @@ impl Renderer {
         let bg_bloom_v =
             self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
         let bg_final = self.bind_group(&self.params_main, &self.view_a, &self.view_b, "bg-final");
+        let bg_blit = self.bind_group(&self.params_blit, &self.out_view, &self.dummy_view, "bg-blit");
 
-        // пайплайн под формат поверхности создаём по требованию
-        if !self.surface_pipelines.contains_key(&format) {
-            let module = self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("surface-final"),
-                source: wgpu::ShaderSource::Wgsl(self.final_source(&format).into()),
-            });
-            let p = create_pipeline(&self.gpu.device, &self.layout, &module, "fs_final", format, "final-surface");
-            self.surface_pipelines.insert(format, p);
-        }
-        let surface_pipeline = self.surface_pipelines.get(&format).unwrap();
+        let blit_pipeline = self
+            .blit_pipelines
+            .get(&format)
+            .context("нет пайплайна апскейла")?;
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("wallgen-surface"),
@@ -666,13 +757,13 @@ impl Renderer {
 
         let gen_pipeline = self
             .generators
-            .get(&recipe.generator.kind)
+            .get(&inner.generator.kind)
             .context("нет пайплайна для генератора")?;
 
         draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
 
-        let iterations = if recipe.blur.radius >= 0.5 {
-            recipe.blur.iterations.clamp(1, 8)
+        let iterations = if inner.blur.radius >= 0.5 {
+            inner.blur.iterations.clamp(1, 8)
         } else {
             0
         };
@@ -685,7 +776,8 @@ impl Renderer {
             draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_bloom_v, "bloom-v");
         }
 
-        draw_pass(&mut enc, target, surface_pipeline, &bg_final, "final");
+        draw_pass(&mut enc, &self.out_view, &self.final_pipeline, &bg_final, "final");
+        draw_pass(&mut enc, target, blit_pipeline, &bg_blit, "blit");
 
         queue.submit(Some(enc.finish()));
         Ok(time)
@@ -718,26 +810,39 @@ impl Renderer {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(bloom),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
             ],
         })
     }
 }
 
 impl Renderer {
-    /// Исходник шейдеров для поверхности: тот же код, но без привязки к формату
-    /// (формат задаётся в пайплайне, поэтому источник просто повторяется).
-    fn final_source(&self, _format: &wgpu::TextureFormat) -> String {
-        let mut source = String::with_capacity(256 * 1024);
-        source.push_str(COMMON);
-        for s in [
-            GEN_RIBBON, GEN_MESH, GEN_MARBLE, GEN_NEON, GEN_CELESTIAL, GEN_GEOMETRY, GEN_NEBULA,
-            GEN_LIQUID, GEN_STRANDS, GEN_CONTOUR, GEN_WAVES, GEN_PRISM, GEN_HALFTONE, GEN_SPIRAL,
-        ] {
-            source.push_str(s);
+    /// Пайплайн апскейла под формат поверхности (создаётся один раз на формат).
+    fn ensure_blit_pipeline(&mut self, format: wgpu::TextureFormat) {
+        if !self.blit_pipelines.contains_key(&format) {
+            let mut source = String::with_capacity(32 * 1024);
+            source.push_str(COMMON);
+            source.push_str(BLIT);
+            let module = self
+                .gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("surface-blit"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+            let pipeline = create_pipeline(
+                &self.gpu.device,
+                &self.layout,
+                &module,
+                "fs_blit",
+                format,
+                "blit-surface",
+            );
+            self.blit_pipelines.insert(format, pipeline);
         }
-        source.push_str(BLUR);
-        source.push_str(FINAL);
-        source
     }
 }
 
@@ -769,6 +874,7 @@ fn work_texture(
     w: u32,
     h: u32,
     label: &str,
+    format: wgpu::TextureFormat,
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -780,7 +886,7 @@ fn work_texture(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: WORK_FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -800,7 +906,9 @@ fn out_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::T
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: OUT_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());

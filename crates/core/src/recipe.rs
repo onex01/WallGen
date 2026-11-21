@@ -428,6 +428,11 @@ pub struct Power {
     pub fps_max: u32,
     /// Снижать разрешение при просадке.
     pub adaptive_resolution: bool,
+    /// Масштаб внутреннего рендера: 0.4–1.0.
+    ///
+    /// 1.0 — полное разрешение экрана, 0.5 — вдвое меньше с апскейлом.
+    /// Сильно снижает нагрузку на GPU и расход батареи на телефонах.
+    pub resolution_scale: f32,
     /// Правила, применяются по порядку; первое сработавшее определяет режим.
     pub rules: Vec<PowerRule>,
 }
@@ -440,6 +445,7 @@ impl Default for Power {
             fps_min: 10,
             fps_max: 120,
             adaptive_resolution: true,
+            resolution_scale: 1.0,
             rules: vec![
                 PowerRule {
                     when: PowerCondition::ScreenOff,
@@ -615,6 +621,12 @@ impl Recipe {
         }
         if self.power.fps_powersave == 0 || self.power.fps_active == 0 {
             bail!("частота кадров не может быть нулевой");
+        }
+        if !(0.25..=1.0).contains(&self.power.resolution_scale) {
+            bail!(
+                "power.resolution_scale должен быть в диапазоне 0.25..1.0, получено {}",
+                self.power.resolution_scale
+            );
         }
         for rule in &self.power.rules {
             if let PowerAction::SetFps(fps) = rule.action {
