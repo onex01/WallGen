@@ -39,7 +39,7 @@ C_BLUE  := [36m
 C_RED   := [31m
 C_YELLOW:= [33m
 
-.PHONY: help doctor env setup catalog sync-assets \
+.PHONY: help doctor env setup catalog sync-assets icons \
         build release windows android-libs apk android all \
         install-deps install-deps-dry \
         test fmt clippy check \
@@ -89,6 +89,7 @@ help:
 	@printf '\n'
 	@printf '  %sКаталог шаблонов%s\n' "$(C_BLUE)" "$(C_RESET)"
 	@printf '    %-18s %s\n' "make catalog"       "перегенерировать index.json и assets"
+	@printf '    %-18s %s\n' "make icons"         "иконки Android и Windows из PNG"
 	@printf '\n'
 	@printf '  Версия: %s\n' "$(VERSION)"
 
@@ -152,6 +153,10 @@ install-deps-dry:
 # ---------------------------------------------------------------- шаблоны
 catalog sync-assets:
 	@python3 scripts/gen-catalog.py
+
+# Иконки из исходных PNG (Android mipmap + Windows .ico + иконка окна)
+icons:
+	@python3 scripts/gen-icons.py
 
 # ---------------------------------------------------------------- Linux
 build:

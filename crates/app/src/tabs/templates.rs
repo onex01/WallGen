@@ -1,5 +1,6 @@
 //! Вкладка «Шаблоны»: галерея миниатюр по категориям.
 
+use wallgen_core::i18n::tr;
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -69,10 +70,10 @@ impl Thumbnails {
 
 pub fn show(ui: &mut egui::Ui, app: &mut App, thumbs: &mut Thumbnails, _ctx: &egui::Context) {
     ui.horizontal(|ui| {
-        ui.heading("Шаблоны");
+        ui.heading(tr("Шаблоны"));
         ui.separator();
         if ui
-            .selectable_label(app.template_filter.is_none(), "Все")
+            .selectable_label(app.template_filter.is_none(), tr("Все"))
             .clicked()
         {
             app.template_filter = None;

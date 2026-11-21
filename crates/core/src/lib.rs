@@ -6,6 +6,7 @@
 pub mod export;
 pub mod extract;
 pub mod gpu;
+pub mod i18n;
 pub mod palette;
 pub mod recipe;
 pub mod template;

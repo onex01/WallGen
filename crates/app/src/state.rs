@@ -1,5 +1,6 @@
 //! Общее состояние приложения между вкладками.
 
+use wallgen_core::i18n::{tr, trf};
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -56,6 +57,8 @@ pub struct App {
     pub last_pixels: Option<(u32, u32, Vec<u8>)>,
     /// Время последнего рендера — для ограничения FPS.
     pub last_render: Option<std::time::Instant>,
+    /// Язык интерфейса (переключается в верхней панели).
+    pub lang: wallgen_core::i18n::Lang,
 }
 
 impl App {
@@ -69,10 +72,10 @@ impl App {
                 let label = format!("{} [{:?}]", gpu.info.name, gpu.info.backend);
                 match Renderer::new(gpu, 1024, 576) {
                     Ok(r) => (Some(r), label),
-                    Err(e) => (None, format!("ошибка рендера: {e}")),
+                    Err(e) => (None, trf("ошибка рендера: {e}", &[("e", e.to_string())])),
                 }
             }
-            Err(e) => (None, format!("нет GPU: {e}")),
+            Err(e) => (None, trf("нет GPU: {e}", &[("e", e.to_string())])),
         };
 
         let templates = wallgen_core::template::all();
@@ -89,7 +92,7 @@ impl App {
                 last_ms: 0.0,
                 dirty: true,
             },
-            status: "Готово".into(),
+            status: tr("Готово").into(),
             tab: Tab::Editor,
             templates,
             template_filter: None,
@@ -106,6 +109,7 @@ impl App {
             aspect_ratio: aspect,
             last_pixels: None,
             last_render: None,
+            lang: wallgen_core::i18n::current(),
         }
     }
 
@@ -120,7 +124,7 @@ impl App {
     pub fn render_preview(&mut self) {
         let (w, h) = self.preview_size();
         let Some(renderer) = self.renderer.as_mut() else {
-            self.status = "Рендер недоступен: нет GPU".into();
+            self.status = tr("Рендер недоступен: нет GPU").into();
             return;
         };
 
@@ -136,15 +140,22 @@ impl App {
                 self.preview.last_ms = started.elapsed().as_secs_f64() * 1000.0;
                 self.preview.dirty = false;
                 self.last_pixels = Some((w, h, pixels));
-                self.status = format!("Превью {w}x{h} за {:.0} мс", self.preview.last_ms);
+                self.status = trf(
+                    "Превью {w}x{h} за {:.0} мс",
+                    &[
+                        ("w", w.to_string()),
+                        ("h", h.to_string()),
+                        ("", format!("{:.0}", self.preview.last_ms)),
+                    ],
+                );
             }
-            Err(e) => self.status = format!("Ошибка рендера: {e}"),
+            Err(e) => self.status = trf("Ошибка рендера: {e}", &[("e", e.to_string())]),
         }
     }
 
     pub fn export_full(&mut self) {
         let Some(renderer) = self.renderer.as_mut() else {
-            self.status = "Экспорт недоступен: нет GPU".into();
+            self.status = tr("Экспорт недоступен: нет GPU").into();
             return;
         };
         let started = std::time::Instant::now();
@@ -163,17 +174,21 @@ impl App {
                 let path = self.output_dir.join(name);
                 match export::save_png(&path, w, h, &pixels) {
                     Ok(()) => {
-                        self.status = format!(
+                        self.status = trf(
                             "Сохранено {w}x{h} за {:.1} с: {}",
-                            started.elapsed().as_secs_f32(),
-                            path.display()
+                            &[
+                                ("w", w.to_string()),
+                                ("h", h.to_string()),
+                                ("", format!("{:.1}", started.elapsed().as_secs_f32())),
+                                ("", path.display().to_string()),
+                            ],
                         );
                         self.exported.push(path);
                     }
-                    Err(e) => self.status = format!("Ошибка записи: {e}"),
+                    Err(e) => self.status = trf("Ошибка записи: {e}", &[("e", e.to_string())]),
                 }
             }
-            Err(e) => self.status = format!("Ошибка экспорта: {e}"),
+            Err(e) => self.status = trf("Ошибка экспорта: {e}", &[("e", e.to_string())]),
         }
     }
 
@@ -186,7 +201,7 @@ impl App {
             self.recipe = r;
             self.aspect_ratio = w as f32 / h as f32;
             self.preview.dirty = true;
-            self.status = format!("Шаблон: {}", t.name);
+            self.status = trf("Шаблон: {}", &[("", t.name)]);
         }
     }
 
@@ -214,7 +229,7 @@ impl App {
             self.live_audio = None;
             self.audio_state = AudioState::default();
             self.audio_error = None;
-            self.status = "Захват звука остановлен".into();
+            self.status = tr("Захват звука остановлен").into();
             return;
         }
 
@@ -224,7 +239,7 @@ impl App {
             self.recipe.audio.release,
         ) {
             Ok(cap) => {
-                self.status = format!("Слушаю: {}", cap.device_name);
+                self.status = trf("Слушаю: {}", &[("", cap.device_name.clone())]);
                 self.audio_error = None;
                 self.live_audio = Some(cap);
                 self.recipe.audio.enabled = true;
@@ -232,7 +247,7 @@ impl App {
             }
             Err(e) => {
                 self.audio_error = Some(e.to_string());
-                self.status = format!("Не удалось включить звук: {e}");
+                self.status = trf("Не удалось включить звук: {e}", &[("e", e.to_string())]);
             }
         }
     }

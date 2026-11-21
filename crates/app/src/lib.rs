@@ -3,6 +3,7 @@
 //! Крейт — библиотека: единый бинарник `wallgen` открывает редактор
 //! через [`run`].
 
+use wallgen_core::i18n::tr;
 mod state;
 mod tabs;
 mod ui;
@@ -10,11 +11,16 @@ mod ui;
 use anyhow::Result;
 use eframe::egui;
 
+use wallgen_core::i18n::{set_lang, trf, Lang};
+
 use state::{App, Tab};
 use tabs::templates::Thumbnails;
 
 /// Открыть окно редактора. Блокирует поток до закрытия окна.
 pub fn run() -> Result<()> {
+    // язык интерфейса: WALLGEN_LANG или локаль системы
+    set_lang(Lang::detect());
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
@@ -29,7 +35,12 @@ pub fn run() -> Result<()> {
         options,
         Box::new(|_cc| Ok(Box::new(WallgenApp::new()))),
     )
-    .map_err(|e| anyhow::anyhow!("не удалось открыть окно: {e}"))
+    .map_err(|e| {
+        anyhow::anyhow!(trf(
+            "не удалось открыть окно: {e}",
+            &[("e", e.to_string())],
+        ))
+    })
 }
 
 /// Иконка окна из встроенного PNG.
@@ -123,10 +134,10 @@ impl eframe::App for WallgenApp {
                 ui.heading("wallgen");
                 ui.separator();
                 for (tab, label) in [
-                    (Tab::Editor, "Генератор"),
-                    (Tab::Templates, "Шаблоны"),
-                    (Tab::Live, "Живые обои"),
-                    (Tab::Power, "Энергосбережение"),
+                    (Tab::Editor, tr("Генератор")),
+                    (Tab::Templates, tr("Шаблоны")),
+                    (Tab::Live, tr("Живые обои")),
+                    (Tab::Power, tr("Энергосбережение")),
                 ] {
                     if ui
                         .selectable_label(self.app.tab == tab, label)
@@ -136,13 +147,32 @@ impl eframe::App for WallgenApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Перерисовать").clicked() {
+                    // переключатель языка: RU / EN
+                    let mut lang = self.app.lang;
+                    egui::ComboBox::from_id_salt("lang")
+                        .selected_text(lang.code().to_uppercase())
+                        .width(52.0)
+                        .show_ui(ui, |ui| {
+                            for option in [Lang::Ru, Lang::En] {
+                                if ui
+                                    .selectable_label(lang == option, option.code().to_uppercase())
+                                    .clicked()
+                                {
+                                    lang = option;
+                                }
+                            }
+                        });
+                    if lang != self.app.lang {
+                        self.app.lang = lang;
+                        set_lang(lang);
+                    }
+                    if ui.button(tr("Перерисовать")).clicked() {
                         self.app.preview.dirty = true;
                     }
-                    if ui.button("Сохранить PNG").clicked() {
+                    if ui.button(tr("Сохранить PNG")).clicked() {
                         self.app.export_full();
                     }
-                    if ui.button("Случайный сид").clicked() {
+                    if ui.button(tr("Случайный сид")).clicked() {
                         self.app.randomize_seed();
                     }
                 });
@@ -169,7 +199,7 @@ impl eframe::App for WallgenApp {
                     Tab::Templates => {
                         // галерея занимает основную область, справа — краткая сводка
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            ui.heading("Текущий рецепт");
+                            ui.heading(tr("Текущий рецепт"));
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{}[{}]  seed {}",

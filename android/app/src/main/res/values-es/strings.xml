@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">wallgen</string>
+    <string name="wallpaper_description">Fondos abstractos vivos que reaccionan a la música</string>
+    <string name="tab_templates">Plantillas</string>
+    <string name="tab_settings">Ajustes</string>
+    <string name="subtab_appearance">Aspecto</string>
+    <string name="subtab_effects">Efectos</string>
+    <string name="subtab_audio">Audio</string>
+    <string name="subtab_power">Energía</string>
+    <string name="section_presets">Perfiles de calidad</string>
+    <string name="preset_economy">Batería</string>
+    <string name="preset_balance">Equilibrado</string>
+    <string name="preset_maximum">Máximo</string>
+    <string name="preset_economy_hint">Menos calor y consumo, imagen más suave</string>
+    <string name="preset_balance_hint">Compromiso diario</string>
+    <string name="preset_maximum_hint">Resolución y fluidez máximas</string>
+    <string name="section_generator">Generador</string>
+    <string name="section_shape">Forma</string>
+    <string name="label_scale">Escala</string>
+    <string name="label_warp">Distorsión</string>
+    <string name="label_bands">Capas / densidad</string>
+    <string name="label_gloss">Brillo</string>
+    <string name="label_detail">Detalle</string>
+    <string name="label_contrast">Contraste</string>
+    <string name="section_color">Color</string>
+    <string name="label_custom_colors">Colores propios</string>
+    <string name="label_custom_hint">#ff0066,#220044,#00ccff</string>
+    <string name="label_reverse">Invertir paleta</string>
+    <string name="section_effects">Efectos</string>
+    <string name="label_blur">Desenfoque</string>
+    <string name="label_noise">Grano</string>
+    <string name="label_noise_size">Tamaño del grano</string>
+    <string name="label_vignette">Viñeta</string>
+    <string name="label_bloom">Resplandor</string>
+    <string name="label_chromatic">Aberración cromática</string>
+    <string name="label_saturation">Saturación</string>
+    <string name="label_brightness">Brillo</string>
+    <string name="label_hue_shift">Tono</string>
+    <string name="label_dither">Dithering (sin bandas)</string>
+    <string name="section_audio">Reacción a la música</string>
+    <string name="audio_switch">Reaccionar al audio de apps</string>
+    <string name="label_gain">Ganancia</string>
+    <string name="label_attack">Suavizado (ataque)</string>
+    <string name="label_release">Suavizado (caída)</string>
+    <string name="label_bass_speed">Graves → velocidad</string>
+    <string name="label_beat_flash">Destello de beat</string>
+    <string name="label_treble_detail">Agudos → detalle</string>
+    <string name="label_auto_gain">Ganancia automática</string>
+    <string name="audio_requires_android10">La captura de audio requiere Android 10+</string>
+    <string name="audio_enabled">Captura de audio activada</string>
+    <string name="audio_denied">Permiso de audio denegado</string>
+    <string name="audio_listening">Escuchando audio de apps</string>
+    <string name="audio_unavailable">Audio no disponible aún</string>
+    <string name="audio_stopped">Captura de audio desactivada</string>
+    <string name="section_power">Ahorro de energía</string>
+    <string name="label_fps_active">FPS activo</string>
+    <string name="label_fps_powersave">FPS ahorro</string>
+    <string name="label_fps_min">FPS mínimo</string>
+    <string name="label_fps_max">FPS máximo</string>
+    <string name="label_adaptive">Resolución adaptativa</string>
+    <string name="label_resolution_scale">Escala de render</string>
+    <string name="label_rules">Reglas</string>
+    <string name="btn_add_rule">+ Añadir regla</string>
+    <string name="btn_reset_rules">Restaurar por defecto</string>
+    <string name="rule_seconds">Segundos</string>
+    <string name="rule_fps">FPS</string>
+    <string name="power_current_fps">Ahora: %1$d fps</string>
+    <string name="section_misc">Otros</string>
+    <string name="label_seed">Semilla</string>
+    <string name="btn_random_seed">Aleatoria</string>
+    <string name="label_speed">Velocidad de animación</string>
+    <string name="label_animation">Animar</string>
+    <string name="btn_static">Fondo estático</string>
+    <string name="btn_live">Fondo vivo</string>
+    <string name="btn_png">PNG</string>
+    <string name="status_template">Plantilla: %1$s</string>
+    <string name="status_rendering_static">Renderizando fondo estático…</string>
+    <string name="status_render_failed">No se pudo renderizar</string>
+    <string name="status_static_set">Fondo aplicado (%1$s)</string>
+    <string name="status_static_failed">No se pudo aplicar (%1$s)</string>
+    <string name="status_live_started">Fondo vivo iniciado</string>
+    <string name="status_live_audio_hint">Fondo vivo: activa el audio abajo</string>
+    <string name="status_saving_png">Guardando PNG…</string>
+    <string name="status_saved_gallery">Guardado en galería: Pictures/wallgen</string>
+    <string name="status_save_failed">No se pudo guardar</string>
+    <string name="status_preset">Perfil: %1$s</string>
+
+    <string-array name="rule_conditions">
+        <item>Con batería</item>
+        <item>Silencio</item>
+        <item>Pantalla apagada</item>
+        <item>Bloqueado</item>
+        <item>Oculto</item>
+        <item>Inactivo</item>
+        <item>App a pantalla completa</item>
+        <item>Cubierto</item>
+    </string-array>
+    <string-array name="rule_condition_keys">
+        <item>on_battery</item>
+        <item>silence</item>
+        <item>screen_off</item>
+        <item>locked</item>
+        <item>hidden</item>
+        <item>idle</item>
+        <item>fullscreen_app</item>
+        <item>occluded</item>
+    </string-array>
+    <string-array name="rule_actions">
+        <item>Pausa</item>
+        <item>Ahorro</item>
+        <item>Fijar FPS</item>
+        <item>Bajar resolución</item>
+    </string-array>
+    <string-array name="rule_action_keys">
+        <item>pause</item>
+        <item>throttle</item>
+        <item>set_fps</item>
+        <item>reduce_resolution</item>
+    </string-array>
+</resources>

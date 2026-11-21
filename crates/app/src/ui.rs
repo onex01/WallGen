@@ -1,5 +1,6 @@
 //! Общие элементы интерфейса.
 
+use wallgen_core::i18n::{tr, trf};
 use eframe::egui;
 
 use crate::state::App;
@@ -46,7 +47,7 @@ pub fn swatches(ui: &mut egui::Ui, name: &str) {
 
 /// Панель выбора разрешения (ручной ввод + пресеты + «под мой экран»).
 pub fn resolution_picker(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
-    ui.label("Быстрый выбор:");
+    ui.label(tr("Быстрый выбор:"));
     ui.horizontal_wrapped(|ui| {
         for (w, h) in [
             (1920u32, 1080u32),
@@ -67,15 +68,15 @@ pub fn resolution_picker(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) 
     });
 
     ui.add_space(4.0);
-    ui.label("Своё разрешение:");
+    ui.label(tr("Своё разрешение:"));
     ui.horizontal(|ui| {
-        ui.label("Ширина");
+        ui.label(tr("Ширина"));
         let rw = ui.add(
             egui::DragValue::new(&mut app.recipe.output.width)
                 .speed(4.0)
                 .range(16..=16384),
         );
-        ui.label("Высота");
+        ui.label(tr("Высота"));
         let rh = ui.add(
             egui::DragValue::new(&mut app.recipe.output.height)
                 .speed(4.0)
@@ -99,11 +100,11 @@ pub fn resolution_picker(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) 
     });
 
     ui.horizontal(|ui| {
-        if ui.checkbox(&mut app.lock_aspect, "Держать пропорции").changed() && app.lock_aspect {
+        if ui.checkbox(&mut app.lock_aspect, tr("Держать пропорции")).changed() && app.lock_aspect {
             app.aspect_ratio =
                 app.recipe.output.width as f32 / app.recipe.output.height.max(1) as f32;
         }
-        if ui.button("Под мой экран").clicked() {
+        if ui.button(tr("Под мой экран")).clicked() {
             let (mw, mh, ppp) = ctx.input(|i| {
                 let vp = i.viewport();
                 let size = vp.monitor_size.unwrap_or(egui::vec2(1920.0, 1080.0));
@@ -119,16 +120,28 @@ pub fn resolution_picker(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) 
             app.recipe.output.height = h;
             app.aspect_ratio = w as f32 / h as f32;
             app.preview.dirty = true;
-            app.status = format!("Разрешение под экран: {w}x{h}");
+            app.status = trf(
+                "Разрешение под экран: {w}x{h}",
+                &[("w", w.to_string()), ("h", h.to_string())],
+            );
         }
     });
 
     ui.label(
-        egui::RichText::new(format!(
+        egui::RichText::new(trf(
             "Итог: {}x{} ({:.2} Мпикс)",
-            app.recipe.output.width,
-            app.recipe.output.height,
-            app.recipe.output.width as f32 * app.recipe.output.height as f32 / 1_000_000.0
+            &[
+                ("", app.recipe.output.width.to_string()),
+                ("", app.recipe.output.height.to_string()),
+                (
+                    "",
+                    format!(
+                        "{:.2}",
+                        app.recipe.output.width as f32 * app.recipe.output.height as f32
+                            / 1_000_000.0
+                    ),
+                ),
+            ],
         ))
         .small()
         .weak(),
@@ -145,6 +158,6 @@ pub fn preview_view(ui: &mut egui::Ui, app: &mut App) {
             ui.add(egui::Image::new((tex.id(), size * scale)).corner_radius(4.0));
         });
     } else {
-        ui.centered_and_justified(|ui| ui.label("Нет превью"));
+        ui.centered_and_justified(|ui| ui.label(tr("Нет превью")));
     }
 }

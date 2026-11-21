@@ -1,5 +1,6 @@
 //! Вкладка «Живые обои»: анимация, звук, применение к рабочему столу.
 
+use wallgen_core::i18n::{tr, trf};
 use eframe::egui;
 use wallgen_live::manage;
 
@@ -8,18 +9,18 @@ use crate::ui;
 
 pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Анимация");
+        ui.heading(tr("Анимация"));
         ui.horizontal(|ui| {
             let label = if app.animation_running {
-                "Пауза"
+                tr("Пауза")
             } else {
-                "Запустить"
+                tr("Запустить")
             };
             if ui.button(label).clicked() {
                 app.animation_running = !app.animation_running;
                 app.last_frame = None;
             }
-            if ui.button("Сброс времени").clicked() {
+            if ui.button(tr("Сброс времени")).clicked() {
                 app.anim_time = 0.0;
                 app.preview.dirty = true;
             }
@@ -28,25 +29,25 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
 
         let mut anim_changed = false;
         anim_changed |= ui
-            .checkbox(&mut app.recipe.animation.enabled, "Анимировать генератор")
+            .checkbox(&mut app.recipe.animation.enabled, tr("Анимировать генератор"))
             .changed();
-        anim_changed |= ui::slider(ui, &mut app.recipe.animation.speed, 0.0..=3.0, "Скорость");
+        anim_changed |= ui::slider(ui, &mut app.recipe.animation.speed, 0.0..=3.0, tr("Скорость"));
         if anim_changed {
             app.preview.dirty = true;
         }
 
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new(format!("Целевых кадров/с: {}", app.target_fps()))
+            egui::RichText::new(trf("Целевых кадров/с: {}", &[("", app.target_fps().to_string())]))
                 .small()
                 .weak(),
         );
 
         ui.separator();
-        ui.heading("Реакция на музыку");
+        ui.heading(tr("Реакция на музыку"));
         ui.label(
             egui::RichText::new(
-                "Источник — системный звук: подходит любой плеер. Микрофон не используется.",
+                tr("Источник — системный звук: подходит любой плеер. Микрофон не используется."),
             )
             .small()
             .weak(),
@@ -54,9 +55,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
 
         ui.horizontal(|ui| {
             let label = if app.live_audio.is_some() {
-                "Остановить захват"
+                tr("Остановить захват")
             } else {
-                "Слушать системный звук"
+                tr("Слушать системный звук")
             };
             if ui.button(label).clicked() {
                 app.toggle_audio_capture();
@@ -81,10 +82,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
         // индикаторы
         let s = app.audio_state;
         ui.add_space(4.0);
-        ui::meter(ui, "бас", s.bass, egui::Color32::from_rgb(120, 160, 255));
-        ui::meter(ui, "сред.", s.mid, egui::Color32::from_rgb(150, 220, 140));
-        ui::meter(ui, "верх.", s.treble, egui::Color32::from_rgb(240, 200, 110));
-        ui::meter(ui, "общий", s.level, egui::Color32::from_rgb(200, 160, 240));
+        ui::meter(ui, tr("бас"), s.bass, egui::Color32::from_rgb(120, 160, 255));
+        ui::meter(ui, tr("сред."), s.mid, egui::Color32::from_rgb(150, 220, 140));
+        ui::meter(ui, tr("верх."), s.treble, egui::Color32::from_rgb(240, 200, 110));
+        ui::meter(ui, tr("общий"), s.level, egui::Color32::from_rgb(200, 160, 240));
 
         ui.horizontal(|ui| {
             let beat_on = s.beat > 0.35;
@@ -95,24 +96,24 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
             };
             let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 6.0, color);
-            ui.label(if beat_on { "бит" } else { "…" });
+            ui.label(if beat_on { tr("бит") } else { "…" });
             if s.silence > 0.5 {
-                ui.label(egui::RichText::new("тишина").small().weak());
+                ui.label(egui::RichText::new(tr("тишина")).small().weak());
             }
         });
 
         ui.separator();
         let a = &mut app.recipe.audio;
         let mut changed = false;
-        changed |= ui.checkbox(&mut a.enabled, "Включить реакцию").changed();
-        changed |= ui::slider(ui, &mut a.bass_speed, 0.0..=1.0, "Бас → скорость");
-        changed |= ui::slider(ui, &mut a.beat_flash, 0.0..=1.0, "Вспышка на бит");
-        changed |= ui::slider(ui, &mut a.treble_detail, 0.0..=1.0, "Высокие → детали");
-        changed |= ui::slider(ui, &mut a.gain, 0.2..=3.0, "Усиление");
-        changed |= ui::slider(ui, &mut a.attack, 0.01..=1.0, "Сглаживание (атака)");
-        changed |= ui::slider(ui, &mut a.release, 0.01..=1.0, "Сглаживание (спад)");
+        changed |= ui.checkbox(&mut a.enabled, tr("Включить реакцию")).changed();
+        changed |= ui::slider(ui, &mut a.bass_speed, 0.0..=1.0, tr("Бас → скорость"));
+        changed |= ui::slider(ui, &mut a.beat_flash, 0.0..=1.0, tr("Вспышка на бит"));
+        changed |= ui::slider(ui, &mut a.treble_detail, 0.0..=1.0, tr("Высокие → детали"));
+        changed |= ui::slider(ui, &mut a.gain, 0.2..=3.0, tr("Усиление"));
+        changed |= ui::slider(ui, &mut a.attack, 0.01..=1.0, tr("Сглаживание (атака)"));
+        changed |= ui::slider(ui, &mut a.release, 0.01..=1.0, tr("Сглаживание (спад)"));
         changed |= ui
-            .checkbox(&mut a.auto_gain, "Автогромкость (тихий трек слышно)")
+            .checkbox(&mut a.auto_gain, tr("Автогромкость (тихий трек слышно)"))
             .changed();
         if changed {
             app.preview.dirty = true;
@@ -130,41 +131,41 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
 
 /// Блок «живые обои на рабочем столе»: сохранение рецепта, запуск, автозапуск.
 fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
-    ui.heading("Рабочий стол");
+    ui.heading(tr("Рабочий стол"));
 
     let recipe_path = manage::recipe_path();
     let running = manage::running_pid();
     let autostart = manage::autostart_status();
 
     ui.horizontal(|ui| {
-        if ui.button("Сохранить рецепт").clicked() {
+        if ui.button(tr("Сохранить рецепт")).clicked() {
             match save_recipe(app) {
-                Ok(path) => app.status = format!("Сохранено: {}", path.display()),
-                Err(e) => app.status = format!("Ошибка сохранения: {e}"),
+                Ok(path) => app.status = trf("Сохранено: {}", &[("", path.display().to_string())]),
+                Err(e) => app.status = trf("Ошибка сохранения: {e}", &[("e", e.to_string())]),
             }
         }
 
         if running.is_some() {
-            if ui.button("Остановить обои").clicked() {
+            if ui.button(tr("Остановить обои")).clicked() {
                 match manage::stop() {
-                    Ok(true) => app.status = "Живые обои остановлены".into(),
-                    Ok(false) => app.status = "Обои уже не запущены".into(),
-                    Err(e) => app.status = format!("Не удалось остановить: {e}"),
+                    Ok(true) => app.status = tr("Живые обои остановлены").into(),
+                    Ok(false) => app.status = tr("Обои уже не запущены").into(),
+                    Err(e) => app.status = trf("Не удалось остановить: {e}", &[("e", e.to_string())]),
                 }
             }
-        } else if ui.button("Запустить обои").clicked() {
+        } else if ui.button(tr("Запустить обои")).clicked() {
             // сохраняем актуальный рецепт и запускаем отдельный процесс
             let saved = save_recipe(app);
             match saved.and_then(|path| manage::spawn_background(Some(&path))) {
-                Ok(pid) => app.status = format!("Живые обои запущены (pid {pid})"),
-                Err(e) => app.status = format!("Не удалось запустить: {e}"),
+                Ok(pid) => app.status = trf("Живые обои запущены (pid {pid})", &[("pid", pid.to_string())]),
+                Err(e) => app.status = trf("Не удалось запустить: {e}", &[("e", e.to_string())]),
             }
         }
     });
 
     let mut autostart_on = autostart.enabled;
     if ui
-        .checkbox(&mut autostart_on, "Запускать при входе в систему")
+        .checkbox(&mut autostart_on, tr("Запускать при входе в систему"))
         .changed()
     {
         let result = if autostart_on {
@@ -175,31 +176,31 @@ fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
         match result {
             Ok(s) => {
                 app.status = if s.enabled {
-                    format!("Автозапуск включён: {}", s.mechanism)
+                    trf("Автозапуск включён: {}", &[("", s.mechanism)])
                 } else {
-                    "Автозапуск выключен".into()
+                    tr("Автозапуск выключен").into()
                 };
             }
-            Err(e) => app.status = format!("Автозапуск: {e}"),
+            Err(e) => app.status = trf("Автозапуск: {e}", &[("e", e.to_string())]),
         }
     }
 
     ui.label(
         egui::RichText::new(if let Some(pid) = running {
-            format!("Статус: запущены (pid {pid})")
+            trf("Статус: запущены (pid {pid})", &[("pid", pid.to_string())])
         } else {
-            "Статус: не запущены".to_string()
+            tr("Статус: не запущены").to_string()
         })
         .small(),
     );
 
     ui.label(
-        egui::RichText::new(format!("Рецепт: {}", recipe_path.display()))
+        egui::RichText::new(trf("Рецепт: {}", &[("", recipe_path.display().to_string())]))
             .small()
             .weak(),
     );
     ui.label(
-        egui::RichText::new(format!("Автозапуск: {}", autostart.mechanism))
+        egui::RichText::new(trf("Автозапуск: {}", &[("", autostart.mechanism)]))
             .small()
             .weak(),
     );
@@ -208,7 +209,7 @@ fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
         ui.label(egui::RichText::new(path).small().weak());
     }
 
-    egui::CollapsingHeader::new("Команды").show(ui, |ui| {
+    egui::CollapsingHeader::new(tr("Команды")).show(ui, |ui| {
         ui.label(
             egui::RichText::new(
                 "wallgen live              запустить в фоне\n\

@@ -6,12 +6,17 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use wallgen_audio::{Analyzer, WavSource};
+use wallgen_core::i18n::{tr, trf};
 use wallgen_core::recipe::{self, AudioSourceKind, GeneratorKind, Recipe};
 use wallgen_core::{Gpu, Renderer, export, palette, template};
 
 #[derive(Parser)]
-#[command(name = "wallgen", version, about = "Генератор абстрактных обоев: статика, анимация, реакция на музыку")]
+#[command(name = "wallgen", version, about = tr("Генератор абстрактных обоев: статика, анимация, реакция на музыку"))]
 struct Cli {
+    /// Язык интерфейса: ru, en (по умолчанию — из локали системы)
+    #[arg(long, global = true, value_name = tr("КОД"))]
+    lang: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -261,6 +266,19 @@ struct ContactSheetArgs {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // язык: флаг важнее окружения
+    match cli.lang.as_deref() {
+        Some(code) => match wallgen_core::i18n::Lang::parse(code) {
+            Some(lang) => wallgen_core::i18n::set_lang(lang),
+            None => anyhow::bail!(trf(
+                "неизвестный язык `{code}`: доступны ru, en",
+                &[("code", code.to_string())],
+            )),
+        },
+        None => wallgen_core::i18n::set_lang(wallgen_core::i18n::Lang::detect()),
+    }
+
     match cli.command {
         None | Some(Command::Gui) => {
             hide_console_if_owned();
@@ -299,18 +317,24 @@ fn live_cmd(args: LiveArgs) -> Result<()> {
     if args.status {
         match manage::running_pid() {
             Some(pid) => {
-                println!("живые обои запущены (pid {pid})");
-                println!("рецепт: {}", manage::recipe_path().display());
+                println!("{}", trf("живые обои запущены (pid {pid})", &[("pid", pid.to_string())]));
+                println!(
+                    "{}",
+                    trf(
+                        "рецепт: {}",
+                        &[("", manage::recipe_path().display().to_string())],
+                    )
+                );
             }
-            None => println!("живые обои не запущены"),
+            None => println!("{}", tr("живые обои не запущены")),
         }
         return Ok(());
     }
 
     if args.stop {
         match manage::stop()? {
-            true => println!("живые обои остановлены"),
-            false => println!("живые обои не были запущены"),
+            true => println!("{}", tr("живые обои остановлены")),
+            false => println!("{}", tr("живые обои не были запущены")),
         }
         return Ok(());
     }
@@ -318,17 +342,26 @@ fn live_cmd(args: LiveArgs) -> Result<()> {
     // уже запущены — второй экземпляр не нужен
     if let Some(pid) = manage::running_pid() {
         if !args.foreground {
-            println!("живые обои уже запущены (pid {pid})");
+            println!(
+                "{}",
+                trf("живые обои уже запущены (pid {pid})", &[("pid", pid.to_string())]),
+            );
             return Ok(());
         }
-        anyhow::bail!("живые обои уже запущены (pid {pid}); сначала: wallgen live --stop");
+        anyhow::bail!(trf(
+            "живые обои уже запущены (pid {pid}); сначала: wallgen live --stop",
+            &[("pid", pid.to_string())],
+        ));
     }
 
     // без --foreground запускаем отдельный процесс и сразу выходим
     if !args.foreground {
         let pid = manage::spawn_background(args.recipe.as_deref())?;
-        println!("живые обои запущены (pid {pid})");
-        println!("лог: {}", manage::log_path().display());
+        println!("{}", trf("живые обои запущены (pid {pid})", &[("pid", pid.to_string())]));
+        println!(
+            "{}",
+            trf("лог: {}", &[("", manage::log_path().display().to_string())]),
+        );
         return Ok(());
     }
 
@@ -356,7 +389,10 @@ fn autostart_cmd(cmd: AutostartCmd) -> Result<()> {
     match cmd {
         AutostartCmd::Enable => {
             let s = manage::autostart_enable()?;
-            println!("автозапуск включён: {}", s.mechanism);
+            println!(
+                "{}",
+                trf("автозапуск включён: {}", &[("", s.mechanism)]),
+            );
             if let Some(path) = s.location {
                 println!("  {path}");
             }
@@ -364,15 +400,30 @@ fn autostart_cmd(cmd: AutostartCmd) -> Result<()> {
         }
         AutostartCmd::Disable => {
             let s = manage::autostart_disable()?;
-            println!("автозапуск выключен ({})", s.mechanism);
+            println!(
+                "{}",
+                trf("автозапуск выключен ({})", &[("", s.mechanism)]),
+            );
             Ok(())
         }
         AutostartCmd::Status => {
             let s = manage::autostart_status();
             println!(
-                "автозапуск: {} ({})",
-                if s.enabled { "включён" } else { "выключен" },
-                s.mechanism
+                "{}",
+                trf(
+                    "автозапуск: {} ({})",
+                    &[
+                        (
+                            "",
+                            if s.enabled {
+                                tr("включён").to_string()
+                            } else {
+                                tr("выключен").to_string()
+                            },
+                        ),
+                        ("", s.mechanism),
+                    ],
+                )
             );
             if let Some(path) = s.location {
                 println!("  {path}");
@@ -417,7 +468,7 @@ fn base_recipe(
     match (path, preset) {
         (Some(p), _) => {
             let src = std::fs::read_to_string(p)
-                .with_context(|| format!("не удалось прочитать {}", p.display()))?;
+                .with_context(|| trf("не удалось прочитать {}", &[("", p.display().to_string())]))?;
             Recipe::from_toml(&src)
         }
         (None, Some(name)) => recipe::preset(name),
@@ -436,9 +487,12 @@ fn apply_common(
 ) -> Result<()> {
     if let Some(name) = generator {
         recipe.generator.kind = GeneratorKind::parse(name).with_context(|| {
-            format!(
+            trf(
                 "неизвестный генератор `{name}`; доступны: {}",
-                GeneratorKind::ALL.map(|k| k.name()).join(", ")
+                &[
+                    ("name", name.to_string()),
+                    ("", GeneratorKind::ALL.map(|k| k.name()).join(", ")),
+                ],
             )
         })?;
         // вариант по умолчанию — 0
@@ -497,7 +551,7 @@ fn generate_cmd(args: GenArgs) -> Result<()> {
 
     if let Some(path) = &args.save_recipe {
         std::fs::write(path, recipe.to_toml()?)
-            .with_context(|| format!("не удалось записать {}", path.display()))?;
+            .with_context(|| trf("не удалось записать {}", &[("", path.display().to_string())]))?;
     }
 
     let gpu = Gpu::new_headless()?;
@@ -514,20 +568,30 @@ fn generate_cmd(args: GenArgs) -> Result<()> {
     });
 
     println!(
-        "Рендер {}x{}, {}[{}], seed {}…",
-        recipe.output.width,
-        recipe.output.height,
-        recipe.generator.kind.name(),
-        recipe.generator.variant,
-        recipe.generator.seed
+        "{}",
+        trf(
+            "Рендер {}x{}, {}[{}], seed {}…",
+            &[
+                ("", recipe.output.width.to_string()),
+                ("", recipe.output.height.to_string()),
+                ("", recipe.generator.kind.name().to_string()),
+                ("", recipe.generator.variant.to_string()),
+                ("", recipe.generator.seed.to_string()),
+            ],
+        )
     );
     let started = Instant::now();
     let pixels = renderer.render_at(&recipe, args.at)?;
     export::save_png(&out, recipe.output.width, recipe.output.height, &pixels)?;
     println!(
-        "Готово за {:.2} с → {}",
-        started.elapsed().as_secs_f32(),
-        out.display()
+        "{}",
+        trf(
+            "Готово за {:.2} с → {}",
+            &[
+                ("", format!("{:.2}", started.elapsed().as_secs_f32())),
+                ("", out.display().to_string()),
+            ],
+        )
     );
     Ok(())
 }
@@ -567,9 +631,15 @@ fn batch(args: BatchArgs) -> Result<()> {
     }
     let elapsed = started.elapsed().as_secs_f32();
     println!(
-        "Готово: {} шт. за {elapsed:.1} с ({:.2} с/шт.)",
-        args.count,
-        elapsed / args.count.max(1) as f32
+        "{}",
+        trf(
+            "Готово: {} шт. за {elapsed:.1} с ({:.2} с/шт.)",
+            &[
+                ("", args.count.to_string()),
+                ("elapsed", format!("{:.1}", elapsed)),
+                ("", format!("{:.2}", elapsed / args.count.max(1) as f32)),
+            ],
+        )
     );
     Ok(())
 }
@@ -656,9 +726,9 @@ fn video(args: VideoArgs) -> Result<()> {
             .arg(&out)
             .stdin(Stdio::piped())
             .spawn()
-            .context("не удалось запустить ffmpeg. Установите ffmpeg или укажите папку для PNG-кадров")?;
+            .context(tr("не удалось запустить ffmpeg. Установите ffmpeg или укажите папку для PNG-кадров"))?;
 
-        let mut stdin = child.stdin.take().context("нет stdin у ffmpeg")?;
+        let mut stdin = child.stdin.take().context(tr("нет stdin у ffmpeg"))?;
         let started = Instant::now();
 
         for frame in 0..total_frames {
@@ -679,12 +749,18 @@ fn video(args: VideoArgs) -> Result<()> {
         drop(stdin);
         let status = child.wait()?;
         if !status.success() {
-            bail!("ffmpeg завершился с ошибкой");
+            bail!("ffmpeg failed");
         }
         println!(
-            "Готово: {total_frames} кадров, {:.1} с → {}",
-            started.elapsed().as_secs_f32(),
-            out.display()
+            "{}",
+            trf(
+                "Готово: {total_frames} кадров, {:.1} с → {}",
+                &[
+                    ("total_frames", total_frames.to_string()),
+                    ("", format!("{:.1}", started.elapsed().as_secs_f32())),
+                    ("", out.display().to_string()),
+                ],
+            )
         );
     } else {
         std::fs::create_dir_all(&out)?;
@@ -698,7 +774,13 @@ fn video(args: VideoArgs) -> Result<()> {
                 println!("  {}/{}", frame + 1, total_frames);
             }
         }
-        println!("Кадры: {} → {}", total_frames, out.display());
+        println!(
+            "{}",
+            trf(
+                "Кадры: {} → {}",
+                &[("", total_frames.to_string()), ("", out.display().to_string())],
+            )
+        );
     }
     Ok(())
 }
@@ -740,7 +822,7 @@ fn advance_audio(
 }
 
 fn list() -> Result<()> {
-    println!("Генераторы и варианты:");
+    println!("{}", tr("Генераторы и варианты:"));
     for kind in GeneratorKind::ALL {
         println!(
             "  {:<10} [{}]  {}",
@@ -795,8 +877,11 @@ fn info() -> Result<()> {
     print_gpu(&gpu);
     let limits = gpu.adapter.limits();
     println!(
-        "Максимальный размер текстуры: {}",
-        limits.max_texture_dimension_2d
+        "{}",
+        trf(
+            "Максимальный размер текстуры: {}",
+            &[("", limits.max_texture_dimension_2d.to_string())],
+        )
     );
     println!("\nАудио-устройства (системный захват):");
     let devices = wallgen_audio::LiveCapture::list_devices();
@@ -807,14 +892,20 @@ fn info() -> Result<()> {
         println!("  {d}");
     }
     println!("\nГенераторов: {}", GeneratorKind::ALL.len());
-    println!("Шаблонов: {}", template::TEMPLATES.len());
+    println!(
+        "{}",
+        trf("Шаблонов: {}", &[("", template::TEMPLATES.len().to_string())]),
+    );
     Ok(())
 }
 
 fn extract_palette(args: ExtractArgs) -> Result<()> {
     let extracted = wallgen_core::extract::extract_from_file(&args.image, args.count)?;
     let hex = extracted.hex();
-    println!("Палитра из {}:", args.image.display());
+    println!(
+        "{}",
+        trf("Палитра из {}:", &[("", args.image.display().to_string())]),
+    );
     for (h, (_, share)) in hex.iter().zip(extracted.colors.iter()) {
         let bar = "#".repeat((share * 40.0).round() as usize);
         println!("  {h}  {:>5.1}%  {bar}", share * 100.0);
@@ -833,7 +924,10 @@ fn extract_palette(args: ExtractArgs) -> Result<()> {
     println!("\n{out}");
     if let Some(path) = &args.out {
         std::fs::write(path, &out)?;
-        println!("Сохранено в {}", path.display());
+        println!(
+            "{}",
+            trf("Сохранено в {}", &[("", path.display().to_string())]),
+        );
     }
     Ok(())
 }
@@ -901,7 +995,10 @@ fn contact_sheet(args: ContactSheetArgs) -> Result<()> {
         px.copy_from_slice(&[18, 18, 20, 255]);
     }
 
-    println!("Рендер {} шаблонов…", list.len());
+    println!(
+        "{}",
+        trf("Рендер {} шаблонов…", &[("", list.len().to_string())]),
+    );
     for (i, t) in list.iter().enumerate() {
         let mut preview = t.recipe.clone();
         preview.output.width = tw;
@@ -924,7 +1021,10 @@ fn contact_sheet(args: ContactSheetArgs) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     export::save_png(&args.out, width, height, &sheet)?;
-    println!("Контактный лист → {}", args.out.display());
+    println!(
+        "{}",
+        trf("Контактный лист → {}", &[("", args.out.display().to_string())]),
+    );
     Ok(())
 }
 
@@ -933,7 +1033,7 @@ fn contact_sheet(args: ContactSheetArgs) -> Result<()> {
 fn print_gpu(gpu: &Gpu) {
     let i = &gpu.info;
     let driver = if i.driver_info.is_empty() {
-        "драйвер неизвестен"
+        tr("драйвер неизвестен")
     } else {
         i.driver_info.as_str()
     };
@@ -943,9 +1043,9 @@ fn print_gpu(gpu: &Gpu) {
 fn parse_size(s: &str) -> Result<(u32, u32)> {
     let (w, h) = s
         .split_once(['x', 'X'])
-        .with_context(|| format!("неверный размер `{s}`: ожидался WxH"))?;
-    let w = w.trim().parse::<u32>().context("неверная ширина")?;
-    let h = h.trim().parse::<u32>().context("неверная высота")?;
+        .with_context(|| trf("неверный размер `{s}`: ожидался WxH", &[("s", s.to_string())]))?;
+    let w = w.trim().parse::<u32>().context(tr("неверная ширина"))?;
+    let h = h.trim().parse::<u32>().context(tr("неверная высота"))?;
     Ok((w, h))
 }
 
@@ -957,7 +1057,7 @@ fn palette_spec(raw: &str) -> Result<recipe::PaletteSpec> {
             .filter(|s| !s.is_empty())
             .collect();
         if stops.is_empty() {
-            bail!("пустой список цветов");
+            bail!("{}", tr("пустой список цветов"));
         }
         Ok(recipe::PaletteSpec::Stops(stops))
     } else {
