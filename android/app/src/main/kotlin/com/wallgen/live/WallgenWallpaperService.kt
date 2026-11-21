@@ -92,9 +92,14 @@ class WallgenWallpaperService : WallpaperService() {
                     if (frames++ % 120 == 0) {
                         val avg = drawTotalMs / 120.0
                         drawTotalMs = 0.0
+                        val scale = runCatching {
+                            WallgenNative.nativeRenderScale(handle)
+                        }.getOrDefault(1f)
                         Log.i(
                             TAG,
-                            "frames=$frames t=${"%.1f".format(timeSec)} avgDraw=${"%.1f".format(avg)}ms powersave=$powersave",
+                            "frames=$frames t=${"%.1f".format(timeSec)} " +
+                                "avgDraw=${"%.1f".format(avg)}ms scale=${"%.2f".format(scale)} " +
+                                "powersave=$powersave",
                         )
                     }
                 } catch (t: Throwable) {

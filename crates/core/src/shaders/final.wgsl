@@ -1,26 +1,31 @@
 // Финальный проход: хроматическая аберрация, грейдинг, виньетка, зерно,
-// sRGB-кодирование и дизеринг. Пишем в Rgba8Unorm (не sRGB) — кодируем сами.
+// sRGB-кодирование и дизеринг.
+//
+// Входная текстура может быть меньше кадра (`power.resolution_scale`):
+// сэмплируем её с линейной фильтрацией и пишем сразу в цель нужного размера.
+// Так один проход заменяет «финал + апскейл».
 
 @fragment
 fn fs_final(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
-    let res = P.resolution;
-    let dims = vec2<i32>(res);
-    let px = vec2<i32>(pc.xy);
+    let res = max(P.resolution, vec2<f32>(1.0));
+    let src = max(vec2<f32>(P.src_w, P.src_h), vec2<f32>(1.0));
     let uv = pc.xy / res;
+    // шаг одного пикселя источника в UV
+    let texel = vec2<f32>(1.0) / src;
 
     var col: vec3<f32>;
     if (P.chromatic > 0.0) {
         // аберрация растёт к краям кадра
         let q = uv * 2.0 - vec2<f32>(1.0);
         let amount = P.chromatic * dot(q, q) * 40.0;
-        let off = vec2<i32>(i32(amount), 0);
+        let off = vec2<f32>(amount * texel.x, 0.0);
         col = vec3<f32>(
-            textureLoad(input_tex, clamp(px + off, vec2<i32>(0), dims - vec2<i32>(1)), 0).r,
-            textureLoad(input_tex, px, 0).g,
-            textureLoad(input_tex, clamp(px - off, vec2<i32>(0), dims - vec2<i32>(1)), 0).b,
+            textureSample(input_tex, samp, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0))).r,
+            textureSample(input_tex, samp, uv).g,
+            textureSample(input_tex, samp, clamp(uv - off, vec2<f32>(0.0), vec2<f32>(1.0))).b,
         );
     } else {
-        col = textureLoad(input_tex, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), 0).rgb;
+        col = textureSample(input_tex, samp, uv).rgb;
     }
 
     col = adjust(col);
@@ -42,7 +47,7 @@ fn fs_final(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
 
     // bloom: мягкое свечение из размытой копии
     if (P.bloom_strength > 0.0) {
-        let b = textureLoad(bloom_tex, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), 0).rgb;
+        let b = textureSample(bloom_tex, samp, uv).rgb;
         let bl = dot(b, vec3<f32>(0.2126, 0.7152, 0.0722));
         // добавляем только яркие участки
         let mask = smoothstep(0.35, 0.95, bl);

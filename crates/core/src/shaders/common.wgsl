@@ -49,8 +49,11 @@ struct Params {
 
     // 1.0 — кодируем sRGB сами (цель не-sRGB), 0.0 — цель уже sRGB
     encode_srgb: f32,
-    pad_srgb0: f32,
-    pad_srgb1: f32,
+    /// Размер входной текстуры финального прохода (может быть меньше кадра
+    /// при `power.resolution_scale`). Два f32, а не vec2: так раскладка
+    /// совпадает с Rust без лишнего выравнивания.
+    src_w: f32,
+    src_h: f32,
     pad_srgb2: f32,
 }
 
@@ -58,6 +61,7 @@ struct Params {
 @group(0) @binding(1) var palette_tex: texture_2d<f32>;
 @group(0) @binding(2) var input_tex: texture_2d<f32>;
 @group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+@group(0) @binding(4) var samp: sampler;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,

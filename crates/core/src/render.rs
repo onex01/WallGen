@@ -12,7 +12,6 @@ use crate::recipe::{GeneratorKind, Recipe};
 const COMMON: &str = include_str!("shaders/common.wgsl");
 const BLUR: &str = include_str!("shaders/blur.wgsl");
 const FINAL: &str = include_str!("shaders/final.wgsl");
-const BLIT: &str = include_str!("shaders/blit.wgsl");
 
 const GEN_RIBBON: &str = include_str!("shaders/gen/ribbon.wgsl");
 const GEN_MESH: &str = include_str!("shaders/gen/mesh.wgsl");
@@ -93,8 +92,9 @@ pub struct Params {
 
     /// 1.0 — кодируем sRGB в шейдере (цель не-sRGB), 0.0 — цель уже sRGB.
     pub encode_srgb: f32,
-    pub pad_srgb0: f32,
-    pub pad_srgb1: f32,
+    /// Размер входной текстуры финального прохода.
+    pub src_w: f32,
+    pub src_h: f32,
     pub pad_srgb2: f32,
 }
 
@@ -143,8 +143,8 @@ impl Params {
             react_beat: r.audio.beat_flash,
             react_treble: r.audio.treble_detail,
             encode_srgb: 1.0,
-            pad_srgb0: 0.0,
-            pad_srgb1: 0.0,
+            src_w: r.output.width as f32,
+            src_h: r.output.height as f32,
             pad_srgb2: 0.0,
         }
     }
@@ -187,7 +187,9 @@ pub struct Renderer {
     params_blur_v: wgpu::Buffer,
     params_bloom_h: wgpu::Buffer,
     params_bloom_v: wgpu::Buffer,
-    params_blit: wgpu::Buffer,
+    /// Параметры финального прохода: разрешение цели может отличаться от
+    /// разрешения сцены (`power.resolution_scale`), поэтому буфер отдельный.
+    params_final: wgpu::Buffer,
 
     palette_tex: wgpu::Texture,
     palette_view: wgpu::TextureView,
@@ -222,9 +224,116 @@ pub struct Renderer {
     generator_pipeline: Option<(GeneratorKind, wgpu::RenderPipeline)>,
     blur_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
-    /// Пайплайн апскейла под конкретный формат поверхности (Android/окно).
-    blit_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// Финальный проход под конкретный формат поверхности (Android/окно).
+    surface_final_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
+
+    /// Кэш bind groups: они зависят только от буферов и текстур, которые
+    /// живут до следующей смены размера. Создавать их каждый кадр — заметная
+    /// нагрузка на мобильные драйверы.
+    bind_groups: Option<BindGroups>,
+    /// Ключ загруженной палитры: не переписываем LUT без изменений.
+    palette_key: Option<String>,
+
+    /// Адаптивное разрешение: масштаб подстраивается под реальное время кадра.
+    adaptive: AdaptiveScale,
+    /// Масштаб, с которым отрисован последний кадр (для диагностики).
+    last_scale: f32,
+}
+
+/// Автоматический подбор масштаба рендера под мощность GPU.
+///
+/// Идея: если кадр стабильно не укладывается в бюджет, разрешение снижается
+/// (до [`AdaptiveScale::MIN_SCALE`]); когда запас есть — возвращается к
+/// заданному в рецепте. Так слабые устройства не греются и не дёргаются.
+#[derive(Debug, Clone)]
+pub struct AdaptiveScale {
+    /// Текущий рабочий масштаб.
+    scale: f32,
+    /// Бюджет кадра в миллисекундах (0 — неизвестен, подстройка выключена).
+    budget_ms: f32,
+    /// Скользящее среднее времени кадра.
+    average_ms: f32,
+    /// Сколько кадров усреднено (для плавного старта).
+    samples: u32,
+    /// Не подстраивать чаще, чем раз в N кадров.
+    cooldown: u32,
+}
+
+impl AdaptiveScale {
+    /// Ниже этого масштаба не опускаемся: картинка станет заметно мыльной.
+    pub const MIN_SCALE: f32 = 0.35;
+    /// Максимум для возврата вверх — верхнюю границу задаёт рецепт.
+    const STEP_DOWN: f32 = 0.88;
+    const STEP_UP: f32 = 1.05;
+
+    fn new() -> Self {
+        Self {
+            scale: 1.0,
+            budget_ms: 0.0,
+            average_ms: 0.0,
+            samples: 0,
+            cooldown: 0,
+        }
+    }
+
+    /// Задать бюджет кадра (1000 / fps).
+    pub fn set_budget_ms(&mut self, budget: f32) {
+        self.budget_ms = budget.max(1.0);
+    }
+
+    /// Учесть время кадра и, если пора, подстроить масштаб.
+    pub fn note_frame(&mut self, ms: f32) {
+        if self.budget_ms <= 0.0 || !ms.is_finite() {
+            return;
+        }
+        // сглаживание: новое значение весит 1/8
+        self.average_ms = if self.samples == 0 {
+            ms
+        } else {
+            self.average_ms * 0.875 + ms * 0.125
+        };
+        self.samples = self.samples.saturating_add(1);
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return;
+        }
+
+        if self.average_ms > self.budget_ms * 0.92 && self.scale > Self::MIN_SCALE {
+            self.scale = (self.scale * Self::STEP_DOWN).max(Self::MIN_SCALE);
+            self.cooldown = 12;
+            self.average_ms = 0.0;
+            self.samples = 0;
+        } else if self.average_ms < self.budget_ms * 0.55 {
+            self.scale = (self.scale * Self::STEP_UP).min(1.0);
+            self.cooldown = 30;
+            self.average_ms = 0.0;
+            self.samples = 0;
+        }
+    }
+
+    /// Текущий масштаб.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Сбросить в исходное состояние (например, при смене рецепта).
+    pub fn reset(&mut self) {
+        self.scale = 1.0;
+        self.average_ms = 0.0;
+        self.samples = 0;
+        self.cooldown = 0;
+    }
+}
+
+/// Готовые bind groups для проходов.
+struct BindGroups {
+    generator: wgpu::BindGroup,
+    blur_h: wgpu::BindGroup,
+    blur_v: wgpu::BindGroup,
+    bloom_h: wgpu::BindGroup,
+    bloom_v: wgpu::BindGroup,
+    final_pass: wgpu::BindGroup,
 }
 
 impl Renderer {
@@ -250,7 +359,7 @@ impl Renderer {
         let params_blur_v = uniform_buffer(device, "params-blur-v");
         let params_bloom_h = uniform_buffer(device, "params-bloom-h");
         let params_bloom_v = uniform_buffer(device, "params-bloom-v");
-        let params_blit = uniform_buffer(device, "params-blit");
+        let params_final = uniform_buffer(device, "params-final");
 
         let palette_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("palette-lut"),
@@ -402,7 +511,7 @@ impl Renderer {
             params_blur_v,
             params_bloom_h,
             params_bloom_v,
-            params_blit,
+            params_final,
             palette_tex,
             palette_view,
             dummy_view,
@@ -422,8 +531,12 @@ impl Renderer {
             generator_pipeline: None,
             blur_pipeline,
             final_pipeline,
-            blit_pipelines: HashMap::new(),
+            surface_final_pipelines: HashMap::new(),
             layout,
+            bind_groups: None,
+            palette_key: None,
+            adaptive: AdaptiveScale::new(),
+            last_scale: 1.0,
         })
     }
 
@@ -454,8 +567,9 @@ impl Renderer {
         self.out_tex = o;
         self.out_view = vo;
         self.padded_row = padded_row(width);
-        // старый буфер чтения больше не подходит по размеру
+        // старые буфер чтения и bind groups больше не подходят по размеру
         self.readback = None;
+        self.bind_groups = None;
         self.width = width;
         self.height = height;
     }
@@ -492,29 +606,11 @@ impl Renderer {
             self.readback = Some(readback_buffer(&self.gpu.device, self.padded_row, h));
         }
 
+        self.upload_palette(recipe)?;
+        self.ensure_bind_groups();
+
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
-
-        let lut = palette::lut_for(&recipe.colors.palette, recipe.colors.reverse)?;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.palette_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &lut,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(256 * 4),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 256,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
 
         let time = Params::effective_time(recipe, t);
         let main = Params::from_recipe(recipe, audio, time);
@@ -539,17 +635,10 @@ impl Renderer {
         queue.write_buffer(&self.params_blur_v, 0, bytemuck::bytes_of(&blur_v));
         queue.write_buffer(&self.params_bloom_h, 0, bytemuck::bytes_of(&bloom_h));
         queue.write_buffer(&self.params_bloom_v, 0, bytemuck::bytes_of(&bloom_v));
+        // оффскрин: цель совпадает со сценой, кодируем в sRGB сами
+        queue.write_buffer(&self.params_final, 0, bytemuck::bytes_of(&main));
 
-        let bg_gen = self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
-        let bg_blur_h =
-            self.bind_group(&self.params_blur_h, &self.view_a, &self.dummy_view, "bg-blur-h");
-        let bg_blur_v =
-            self.bind_group(&self.params_blur_v, &self.view_b, &self.dummy_view, "bg-blur-v");
-        let bg_bloom_h =
-            self.bind_group(&self.params_bloom_h, &self.view_a, &self.dummy_view, "bg-bloom-h");
-        let bg_bloom_v =
-            self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
-        let bg_final = self.bind_group(&self.params_main, &self.view_a, &self.view_b, "bg-final");
+        let groups = self.bind_groups.as_ref().context("нет bind groups")?;
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("wallgen-encode"),
@@ -561,7 +650,7 @@ impl Renderer {
             .map(|(_, p)| p)
             .context("нет пайплайна для генератора")?;
 
-        draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
+        draw_pass(&mut enc, &self.view_a, gen_pipeline, &groups.generator, "generator");
 
         let iterations = if recipe.blur.radius >= 0.5 {
             recipe.blur.iterations.clamp(1, 8)
@@ -569,16 +658,16 @@ impl Renderer {
             0
         };
         for _ in 0..iterations {
-            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_blur_h, "blur-h");
-            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &bg_blur_v, "blur-v");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &groups.blur_h, "blur-h");
+            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &groups.blur_v, "blur-v");
         }
 
         if bloom_on {
-            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &bg_bloom_h, "bloom-h");
-            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_bloom_v, "bloom-v");
+            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &groups.bloom_h, "bloom-h");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &groups.bloom_v, "bloom-v");
         }
 
-        draw_pass(&mut enc, &self.out_view, &self.final_pipeline, &bg_final, "final");
+        draw_pass(&mut enc, &self.out_view, &self.final_pipeline, &groups.final_pass, "final");
 
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -653,13 +742,20 @@ impl Renderer {
             anyhow::bail!("размер {tw}x{th} превышает лимит GPU {max}");
         }
 
-        let scale = if recipe.power.adaptive_resolution {
+        let requested = if recipe.power.adaptive_resolution {
             recipe.power.resolution_scale.clamp(0.25, 1.0)
         } else {
             1.0
         };
+        // адаптивный масштаб может опуститься ниже запрошенного, но не подняться выше
+        let scale = if recipe.power.adaptive_resolution {
+            requested.min(self.adaptive.scale())
+        } else {
+            requested
+        };
         let rw = ((tw as f32 * scale).round() as u32).clamp(16, tw);
         let rh = ((th as f32 * scale).round() as u32).clamp(16, th);
+        self.last_scale = scale;
 
         self.ensure_size(rw, rh);
 
@@ -670,33 +766,14 @@ impl Renderer {
         // радиус размытия задан в пикселях полного кадра
         inner.blur.radius *= scale;
 
-        // пайплайны создаём до заимствований device/queue
-        self.ensure_blit_pipeline(format);
+        // пайплайны и ресурсы создаём до заимствований device/queue
+        self.ensure_surface_final(format);
         self.ensure_generator(inner.generator.kind);
+        self.upload_palette(&inner)?;
+        self.ensure_bind_groups();
 
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
-
-        let lut = palette::lut_for(&inner.colors.palette, inner.colors.reverse)?;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.palette_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &lut,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(256 * 4),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 256,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
 
         let time = Params::effective_time(recipe, t);
         // финальный проход всегда пишет sRGB-байты во внутреннюю текстуру
@@ -719,33 +796,29 @@ impl Renderer {
             bloom_v.blur_radius = base;
         }
 
-        let mut blit = main;
-        blit.resolution = [tw as f32, th as f32];
-        blit.encode_srgb = if format.is_srgb() { 1.0 } else { 0.0 };
+        // Финальный проход пишет прямо в цель нужного размера: у него своё
+        // разрешение и своё кодирование. `main` остаётся в разрешении сцены —
+        // его читает генератор.
+        let mut final_params = main;
+        final_params.resolution = [tw as f32, th as f32];
+        final_params.src_w = rw as f32;
+        final_params.src_h = rh as f32;
+        // В sRGB-цель железо кодирует само — иначе двойное кодирование.
+        final_params.encode_srgb = if format.is_srgb() { 0.0 } else { 1.0 };
 
         queue.write_buffer(&self.params_main, 0, bytemuck::bytes_of(&main));
         queue.write_buffer(&self.params_blur_h, 0, bytemuck::bytes_of(&blur_h));
         queue.write_buffer(&self.params_blur_v, 0, bytemuck::bytes_of(&blur_v));
         queue.write_buffer(&self.params_bloom_h, 0, bytemuck::bytes_of(&bloom_h));
         queue.write_buffer(&self.params_bloom_v, 0, bytemuck::bytes_of(&bloom_v));
-        queue.write_buffer(&self.params_blit, 0, bytemuck::bytes_of(&blit));
+        queue.write_buffer(&self.params_final, 0, bytemuck::bytes_of(&final_params));
 
-        let bg_gen = self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
-        let bg_blur_h =
-            self.bind_group(&self.params_blur_h, &self.view_a, &self.dummy_view, "bg-blur-h");
-        let bg_blur_v =
-            self.bind_group(&self.params_blur_v, &self.view_b, &self.dummy_view, "bg-blur-v");
-        let bg_bloom_h =
-            self.bind_group(&self.params_bloom_h, &self.view_a, &self.dummy_view, "bg-bloom-h");
-        let bg_bloom_v =
-            self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
-        let bg_final = self.bind_group(&self.params_main, &self.view_a, &self.view_b, "bg-final");
-        let bg_blit = self.bind_group(&self.params_blit, &self.out_view, &self.dummy_view, "bg-blit");
+        let groups = self.bind_groups.as_ref().context("нет bind groups")?;
 
-        let blit_pipeline = self
-            .blit_pipelines
+        let final_surface = self
+            .surface_final_pipelines
             .get(&format)
-            .context("нет пайплайна апскейла")?;
+            .context("нет финального пайплайна поверхности")?;
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("wallgen-surface"),
@@ -757,7 +830,7 @@ impl Renderer {
             .map(|(_, p)| p)
             .context("нет пайплайна для генератора")?;
 
-        draw_pass(&mut enc, &self.view_a, gen_pipeline, &bg_gen, "generator");
+        draw_pass(&mut enc, &self.view_a, gen_pipeline, &groups.generator, "generator");
 
         let iterations = if inner.blur.radius >= 0.5 {
             inner.blur.iterations.clamp(1, 8)
@@ -765,16 +838,15 @@ impl Renderer {
             0
         };
         for _ in 0..iterations {
-            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_blur_h, "blur-h");
-            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &bg_blur_v, "blur-v");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &groups.blur_h, "blur-h");
+            draw_pass(&mut enc, &self.view_a, &self.blur_pipeline, &groups.blur_v, "blur-v");
         }
         if bloom_on {
-            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &bg_bloom_h, "bloom-h");
-            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &bg_bloom_v, "bloom-v");
+            draw_pass(&mut enc, &self.glow_view, &self.blur_pipeline, &groups.bloom_h, "bloom-h");
+            draw_pass(&mut enc, &self.view_b, &self.blur_pipeline, &groups.bloom_v, "bloom-v");
         }
 
-        draw_pass(&mut enc, &self.out_view, &self.final_pipeline, &bg_final, "final");
-        draw_pass(&mut enc, target, blit_pipeline, &bg_blit, "blit");
+        draw_pass(&mut enc, target, final_surface, &groups.final_pass, "final");
 
         queue.submit(Some(enc.finish()));
         Ok(time)
@@ -817,6 +889,83 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// Задать бюджет кадра в миллисекундах — включает адаптивное разрешение.
+    pub fn set_frame_budget(&mut self, budget_ms: f32) {
+        self.adaptive.set_budget_ms(budget_ms);
+    }
+
+    /// Сообщить время последнего кадра (мс). Масштаб подстроится сам.
+    pub fn note_frame_time(&mut self, ms: f32) {
+        self.adaptive.note_frame(ms);
+    }
+
+    /// Масштаб, с которым отрисован последний кадр (для диагностики).
+    pub fn effective_scale(&self) -> f32 {
+        self.last_scale
+    }
+
+    /// Сбросить адаптивный масштаб.
+    pub fn reset_adaptive(&mut self) {
+        self.adaptive.reset();
+    }
+
+    /// Загрузить палитру, только если она изменилась.
+    fn upload_palette(&mut self, recipe: &Recipe) -> Result<()> {
+        let key = format!("{:?}|{}", recipe.colors.palette, recipe.colors.reverse);
+        if self.palette_key.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        let lut = palette::lut_for(&recipe.colors.palette, recipe.colors.reverse)?;
+        self.gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.palette_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &lut,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * 4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 256,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.palette_key = Some(key);
+        Ok(())
+    }
+
+    /// Создать bind groups, если их ещё нет или сменились текстуры.
+    fn ensure_bind_groups(&mut self) {
+        if self.bind_groups.is_some() {
+            return;
+        }
+        let generator =
+            self.bind_group(&self.params_main, &self.dummy_view, &self.dummy_view, "bg-gen");
+        let blur_h =
+            self.bind_group(&self.params_blur_h, &self.view_a, &self.dummy_view, "bg-blur-h");
+        let blur_v =
+            self.bind_group(&self.params_blur_v, &self.view_b, &self.dummy_view, "bg-blur-v");
+        let bloom_h =
+            self.bind_group(&self.params_bloom_h, &self.view_a, &self.dummy_view, "bg-bloom-h");
+        let bloom_v =
+            self.bind_group(&self.params_bloom_v, &self.glow_view, &self.dummy_view, "bg-bloom-v");
+        let final_pass =
+            self.bind_group(&self.params_final, &self.view_a, &self.view_b, "bg-final");
+        self.bind_groups = Some(BindGroups {
+            generator,
+            blur_h,
+            blur_v,
+            bloom_h,
+            bloom_v,
+            final_pass,
+        });
+    }
+
     /// Скомпилировать пайплайн генератора, если он ещё не собран.
     ///
     /// Модуль собирается из общего кода и одного генератора — это в разы
@@ -848,28 +997,28 @@ impl Renderer {
         self.generator_pipeline = Some((kind, pipeline));
     }
 
-    /// Пайплайн апскейла под формат поверхности (создаётся один раз на формат).
-    fn ensure_blit_pipeline(&mut self, format: wgpu::TextureFormat) {
-        if !self.blit_pipelines.contains_key(&format) {
+    /// Финальный проход под формат поверхности (создаётся один раз на формат).
+    fn ensure_surface_final(&mut self, format: wgpu::TextureFormat) {
+        if !self.surface_final_pipelines.contains_key(&format) {
             let mut source = String::with_capacity(32 * 1024);
             source.push_str(COMMON);
-            source.push_str(BLIT);
+            source.push_str(FINAL);
             let module = self
                 .gpu
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("surface-blit"),
+                    label: Some("surface-final"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
                 });
             let pipeline = create_pipeline(
                 &self.gpu.device,
                 &self.layout,
                 &module,
-                "fs_blit",
+                "fs_final",
                 format,
-                "blit-surface",
+                "final-surface",
             );
-            self.blit_pipelines.insert(format, pipeline);
+            self.surface_final_pipelines.insert(format, pipeline);
         }
     }
 }

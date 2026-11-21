@@ -197,6 +197,9 @@ impl LiveRuntime {
             recipe.animation.speed = 1.0;
         }
         self.recipe = recipe;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.reset_adaptive();
+        }
         self.restart_audio();
         println!("рецепт перезагружен: {}", path.display());
         true
@@ -301,8 +304,14 @@ impl LiveRuntime {
         recipe.output.width = config.width;
         recipe.output.height = config.height;
 
+        // бюджет кадра из рецепта — включает адаптивное разрешение
+        let fps = self.recipe.power.fps_active.max(1);
+        renderer.set_frame_budget(1000.0 / fps as f32);
+
+        let started = std::time::Instant::now();
         renderer.render_to_view(&recipe, &self.audio_state, self.time, &view, config.format)?;
         renderer.gpu.queue.present(frame);
+        renderer.note_frame_time(started.elapsed().as_secs_f32() * 1000.0);
         Ok(())
     }
 

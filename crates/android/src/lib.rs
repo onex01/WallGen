@@ -60,6 +60,33 @@ static NEXT_CAPTURE: Mutex<u64> = Mutex::new(1);
 /// Глобальный список движков: JNI-указатели не должны пересекаться.
 static ENGINES: Mutex<Vec<(u64, Engine)>> = Mutex::new(Vec::new());
 
+/// Записать строку в logcat (`adb logcat -s wallgen`).
+fn log_i(message: &str) {
+    use std::ffi::CString;
+    let Ok(text) = CString::new(message.replace('\0', " ")) else {
+        return;
+    };
+    let Ok(tag) = CString::new("wallgen") else {
+        return;
+    };
+    unsafe {
+        log_print(
+            ANDROID_LOG_INFO,
+            tag.as_ptr(),
+            b"%s\0".as_ptr() as *const std::ffi::c_char,
+            text.as_ptr(),
+        );
+    }
+}
+
+const ANDROID_LOG_INFO: i32 = 4;
+
+unsafe extern "C" {
+    #[link_name = "__android_log_print"]
+    fn log_print(prio: i32, tag: *const std::ffi::c_char, fmt: *const std::ffi::c_char, ...)
+        -> i32;
+}
+
 /// Оффскрин-рендерер для превью, миниатюр и статичных обоев.
 static OFFSCREEN: Mutex<Option<Renderer>> = Mutex::new(None);
 /// Экономить память (телефоны с 2–3 ГБ ОЗУ).
@@ -89,9 +116,14 @@ fn remove_engine(handle: u64) {
 impl Engine {
     fn new(recipe: Recipe, low_memory: bool) -> Result<Self> {
         // На Android поверхности нужен display handle — передаём его явно.
-        let gpu = Gpu::new_with_display(raw_window_handle::RawDisplayHandle::Android(
+        let display = raw_window_handle::RawDisplayHandle::Android(
             raw_window_handle::AndroidDisplayHandle::new(),
-        ))?;
+        );
+        let gpu = Self::create_gpu(display)?;
+        log_i(&format!(
+            "GPU: {} ({:?}, {:?})",
+            gpu.info.name, gpu.info.backend, gpu.info.device_type
+        ));
         let renderer = Renderer::new_with_options(
             gpu,
             recipe.output.width,
@@ -161,10 +193,12 @@ impl Engine {
             format,
             width: width.max(16),
             height: height.max(16),
-            present_mode: wgpu::PresentMode::Fifo,
+            // Обои сами выдерживают паузу между кадрами, поэтому ждать vsync
+            // не нужно: Fifo на PowerVR добавляет до 16 мс к каждому кадру.
+            present_mode: wgpu::PresentMode::AutoNoVsync,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 3,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&self.renderer.gpu.device, &config);
@@ -176,6 +210,40 @@ impl Engine {
         self.recipe.output.width = width.max(16);
         self.recipe.output.height = height.max(16);
         Ok(())
+    }
+
+    /// Создать GPU-контекст с выбором backend'а.
+    ///
+    /// На слабых устройствах (PowerVR, Mali-400) Vulkan-драйвер тратит
+    /// десятки миллисекунд CPU на кадр, а GLES справляется быстрее.
+    /// Порядок можно переопределить переменной `WALLGEN_BACKEND`
+    /// (`vulkan`, `gl`, `any`).
+    fn create_gpu(display: raw_window_handle::RawDisplayHandle) -> Result<Gpu> {
+        let choice = std::env::var("WALLGEN_BACKEND").unwrap_or_default();
+        let attempts: &[(&str, wgpu::Backends)] = match choice.as_str() {
+            "vulkan" => &[("vulkan", wgpu::Backends::VULKAN)],
+            "gl" | "gles" => &[("gl", wgpu::Backends::GL)],
+            "any" => &[("any", wgpu::Backends::all())],
+            _ => &[
+                ("gl", wgpu::Backends::GL),
+                ("vulkan", wgpu::Backends::VULKAN),
+            ],
+        };
+
+        let mut last_error = None;
+        for (name, backends) in attempts {
+            match Gpu::new_with_display_and_backends(display, *backends) {
+                Ok(gpu) => {
+                    log_i(&format!("backend: {name}"));
+                    return Ok(gpu);
+                }
+                Err(e) => {
+                    log_i(&format!("backend {name} недоступен: {e}"));
+                    last_error = Some(e);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("нет ни GL, ни Vulkan")))
     }
 
     /// Интервал между кадрами в миллисекундах с учётом `[power]`.
@@ -257,10 +325,16 @@ impl Engine {
         recipe.output.width = config.width;
         recipe.output.height = config.height;
 
+        // бюджет кадра из рецепта — включает адаптивное разрешение
+        let fps = self.recipe.power.fps_active.max(1);
+        self.renderer.set_frame_budget(1000.0 / fps as f32);
+
+        let started = std::time::Instant::now();
         self.renderer
             .render_to_view(&recipe, &self.audio, t, &view, config.format)?;
-
         self.renderer.gpu.queue.present(frame);
+        self.renderer
+            .note_frame_time(started.elapsed().as_secs_f32() * 1000.0);
         Ok(())
     }
 }
@@ -604,6 +678,16 @@ pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeRenderArgb<'loc
         }
         Err(_) => empty(),
     }
+}
+
+/// Текущий рабочий масштаб рендера (для диагностики адаптивного разрешения).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wallgen_live_WallgenNative_nativeRenderScale<'local>(
+    _env: JNIEnv<'local>,
+    _class: JObject,
+    handle: jlong,
+) -> jni::sys::jfloat {
+    with_engine(handle as u64, |e| e.renderer.effective_scale()).unwrap_or(1.0)
 }
 
 /// Задать режим экономии памяти для оффскрин-рендера (превью, миниатюры).

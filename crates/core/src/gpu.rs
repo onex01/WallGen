@@ -16,21 +16,43 @@ impl Gpu {
     /// Создать headless-контекст. Backend можно задать через `WGPU_BACKEND`.
     pub fn new_headless() -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Self::from_instance(instance)
+        Self::from_instance(instance, None)
+    }
+
+    /// Создать headless-контекст с предпочтением backend'а.
+    ///
+    /// На Android Vulkan-драйверы (особенно PowerVR) бывают заметно медленнее
+    /// GLES, поэтому там имеет смысл попробовать GL.
+    pub fn new_headless_with(backends: wgpu::Backends) -> Result<Self> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        let instance = wgpu::Instance::new(desc);
+        Self::from_instance(instance, Some(backends))
     }
 
     /// Создать контекст с явным display handle — нужно на Android
     /// (поверхность создаётся из `ANativeWindow`, без display Vulkan её не принимает).
     pub fn new_with_display(display: raw_window_handle::RawDisplayHandle) -> Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            display: Some(Box::new(DisplayWrapper(display))),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        Self::from_instance(instance)
+        Self::new_with_display_and_backends(display, wgpu::Backends::all())
     }
 
-    fn from_instance(instance: wgpu::Instance) -> Result<Self> {
+    /// То же, но с явным набором backend'ов.
+    pub fn new_with_display_and_backends(
+        display: raw_window_handle::RawDisplayHandle,
+        backends: wgpu::Backends,
+    ) -> Result<Self> {
+        let mut desc = wgpu::InstanceDescriptor {
+            display: Some(Box::new(DisplayWrapper(display))),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        desc.backends = backends;
+        let instance = wgpu::Instance::new(desc);
+        Self::from_instance(instance, Some(backends))
+    }
 
+    fn from_instance(instance: wgpu::Instance, backends: Option<wgpu::Backends>) -> Result<Self> {
+
+        let _ = backends;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,

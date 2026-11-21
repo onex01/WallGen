@@ -61,6 +61,10 @@ object WallgenNative {
         time: Double,
     ): IntArray
 
+    /** Текущий рабочий масштаб рендера (адаптивное разрешение). */
+    @JvmStatic
+    external fun nativeRenderScale(handle: Long): Float
+
     /** Экономить видеопамять в оффскрин-рендере. */
     @JvmStatic
     external fun nativeSetLowMemory(low: Boolean)

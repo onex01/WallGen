@@ -220,8 +220,11 @@ android-libs:
 	@mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
 	@cp target/aarch64-linux-android/release/libwallgen_android.so android/app/src/main/jniLibs/arm64-v8a/
 	@cp target/x86_64-linux-android/release/libwallgen_android.so android/app/src/main/jniLibs/x86_64/
-	@for a in arm64-v8a x86_64; do \
+	@# без strip библиотеки весят ~10 МБ каждая и раздувают APK
+	@strip="$$(find "$$ANDROID_NDK_HOME" -name llvm-strip -path '*linux-x86_64*' 2>/dev/null | head -1)"; \
+	for a in arm64-v8a x86_64; do \
 	  f="android/app/src/main/jniLibs/$$a/libwallgen_android.so"; \
+	  if [ -n "$$strip" ]; then "$$strip" --strip-unneeded "$$f" 2>/dev/null || true; fi; \
 	  printf '  $(C_GREEN)✓$(C_RESET) %-10s %s\n' "$$a" "$$(du -h "$$f" | cut -f1)"; \
 	done
 

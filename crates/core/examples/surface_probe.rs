@@ -24,6 +24,13 @@ fn main() -> anyhow::Result<()> {
     let reference = renderer.render_with_audio(&recipe, &AudioState::default(), 1.0)?;
     println!("offscreen mean = {:.2}", mean(&reference));
 
+    // эталон в половинном разрешении: сцена 400x225
+    let mut half = recipe.clone();
+    half.output.width = 400;
+    half.output.height = 225;
+    let half_ref = renderer.render_with_audio(&half, &AudioState::default(), 1.0)?;
+    println!("offscreen 400x225 mean = {:.2}", mean(&half_ref));
+
     for scale in [1.0f32, 0.5] {
         recipe.power.resolution_scale = scale;
         let format = wgpu::TextureFormat::Bgra8UnormSrgb;
@@ -97,6 +104,13 @@ fn main() -> anyhow::Result<()> {
         drop(data);
         buf.unmap();
         println!("surface scale {scale} mean = {:.2}", mean(&px));
+        // BGRA -> RGBA и сохранить для визуальной проверки
+        let mut rgba = Vec::with_capacity(px.len());
+        for c in px.chunks_exact(4) {
+            rgba.extend_from_slice(&[c[2], c[1], c[0], 255]);
+        }
+        let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+        img.save(format!("/tmp/surface_{scale}.png")).ok();
     }
     Ok(())
 }
