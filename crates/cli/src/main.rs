@@ -13,11 +13,18 @@ use wallgen_core::{Gpu, Renderer, export, palette, template};
 #[command(name = "wallgen", version, about = "Генератор абстрактных обоев: статика, анимация, реакция на музыку")]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Открыть графический редактор (по умолчанию)
+    Gui,
+    /// Живые обои на рабочем столе
+    Live(LiveArgs),
+    /// Автозапуск живых обоев при входе в систему
+    #[command(subcommand)]
+    Autostart(AutostartCmd),
     /// Сгенерировать обои (PNG)
     Gen(GenArgs),
     /// Пакетная генерация серии картинок
@@ -39,6 +46,41 @@ enum Command {
     AudioInfo(AudioInfoArgs),
     /// Собрать превью-лист шаблонов (контактный лист)
     ContactSheet(ContactSheetArgs),
+}
+
+#[derive(clap::Args)]
+struct LiveArgs {
+    /// TOML-рецепт (по умолчанию — сохранённый приложением live.toml)
+    #[arg(short, long)]
+    recipe: Option<PathBuf>,
+    /// Жёстко задать частоту кадров
+    #[arg(long)]
+    fps: Option<u32>,
+    /// Сохранить один кадр в PNG и выйти (отладка)
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Остановить запущенные обои
+    #[arg(long)]
+    stop: bool,
+    /// Показать состояние
+    #[arg(long)]
+    status: bool,
+    /// Работать в текущем процессе (так запускает systemd и автозапуск)
+    #[arg(long)]
+    foreground: bool,
+    /// Не печатать приветствие
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+#[derive(Subcommand)]
+enum AutostartCmd {
+    /// Включить автозапуск
+    Enable,
+    /// Выключить автозапуск
+    Disable,
+    /// Показать состояние
+    Status,
 }
 
 #[derive(clap::Args)]
@@ -220,14 +262,20 @@ struct ContactSheetArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Gen(args) => generate_cmd(args),
-        Command::Batch(args) => batch(args),
-        Command::Video(args) => video(args),
-        Command::List => list(),
-        Command::Templates(args) => templates(args),
-        Command::Show(args) => show(args),
-        Command::Info => info(),
-        Command::Palette(cmd) => match cmd {
+        None | Some(Command::Gui) => {
+            hide_console_if_owned();
+            wallgen_app::run()
+        }
+        Some(Command::Live(args)) => live_cmd(args),
+        Some(Command::Autostart(cmd)) => autostart_cmd(cmd),
+        Some(Command::Gen(args)) => generate_cmd(args),
+        Some(Command::Batch(args)) => batch(args),
+        Some(Command::Video(args)) => video(args),
+        Some(Command::List) => list(),
+        Some(Command::Templates(args)) => templates(args),
+        Some(Command::Show(args)) => show(args),
+        Some(Command::Info) => info(),
+        Some(Command::Palette(cmd)) => match cmd {
             PaletteCmd::Extract(args) => extract_palette(args),
             PaletteCmd::List => {
                 for name in palette::Palette::names() {
@@ -238,10 +286,123 @@ fn main() -> Result<()> {
                 Ok(())
             }
         },
-        Command::AudioInfo(args) => audio_info(args),
-        Command::ContactSheet(args) => contact_sheet(args),
+        Some(Command::AudioInfo(args)) => audio_info(args),
+        Some(Command::ContactSheet(args)) => contact_sheet(args),
     }
 }
+
+// ---------------------------------------------------------------- живые обои
+
+fn live_cmd(args: LiveArgs) -> Result<()> {
+    use wallgen_live::manage;
+
+    if args.status {
+        match manage::running_pid() {
+            Some(pid) => {
+                println!("живые обои запущены (pid {pid})");
+                println!("рецепт: {}", manage::recipe_path().display());
+            }
+            None => println!("живые обои не запущены"),
+        }
+        return Ok(());
+    }
+
+    if args.stop {
+        match manage::stop()? {
+            true => println!("живые обои остановлены"),
+            false => println!("живые обои не были запущены"),
+        }
+        return Ok(());
+    }
+
+    // уже запущены — второй экземпляр не нужен
+    if let Some(pid) = manage::running_pid() {
+        if !args.foreground {
+            println!("живые обои уже запущены (pid {pid})");
+            return Ok(());
+        }
+        anyhow::bail!("живые обои уже запущены (pid {pid}); сначала: wallgen live --stop");
+    }
+
+    // без --foreground запускаем отдельный процесс и сразу выходим
+    if !args.foreground {
+        let pid = manage::spawn_background(args.recipe.as_deref())?;
+        println!("живые обои запущены (pid {pid})");
+        println!("лог: {}", manage::log_path().display());
+        return Ok(());
+    }
+
+    manage::ensure_config_dir()?;
+    manage::write_pid()?;
+
+    let recipe_path = args.recipe.clone().or_else(wallgen_live::default_recipe_path);
+    let recipe = wallgen_live::load_recipe_quiet(recipe_path.clone(), args.quiet)?;
+
+    let config = wallgen_live::LiveConfig {
+        recipe,
+        recipe_path,
+        output: args.output,
+        fps_override: args.fps,
+        quiet: args.quiet,
+    };
+
+    let result = wallgen_live::run(config);
+    manage::remove_pid();
+    result
+}
+
+fn autostart_cmd(cmd: AutostartCmd) -> Result<()> {
+    use wallgen_live::manage;
+    match cmd {
+        AutostartCmd::Enable => {
+            let s = manage::autostart_enable()?;
+            println!("автозапуск включён: {}", s.mechanism);
+            if let Some(path) = s.location {
+                println!("  {path}");
+            }
+            Ok(())
+        }
+        AutostartCmd::Disable => {
+            let s = manage::autostart_disable()?;
+            println!("автозапуск выключен ({})", s.mechanism);
+            Ok(())
+        }
+        AutostartCmd::Status => {
+            let s = manage::autostart_status();
+            println!(
+                "автозапуск: {} ({})",
+                if s.enabled { "включён" } else { "выключен" },
+                s.mechanism
+            );
+            if let Some(path) = s.location {
+                println!("  {path}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Скрыть консоль, если она принадлежит только этому процессу.
+///
+/// Если `wallgen gui` запущен из cmd/PowerShell, консоль чужая — её не трогаем,
+/// иначе пропадут сообщения пользователя.
+#[cfg(windows)]
+fn hide_console_if_owned() {
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, GetConsoleWindow};
+    unsafe {
+        if GetConsoleWindow().is_invalid() {
+            return;
+        }
+        let mut pids = [0u32; 4];
+        let count = GetConsoleProcessList(&mut pids);
+        if count == 1 {
+            let _ = FreeConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console_if_owned() {}
 
 // ---------------------------------------------------------------- загрузка рецепта
 

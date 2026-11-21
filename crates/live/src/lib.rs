@@ -1,6 +1,11 @@
-//! `wallgen-live` — живые обои на рабочий стол (Linux и Windows).
+//! Живые обои на рабочий стол: Linux (X11, Wayland) и Windows.
+//!
+//! Крейт — библиотека: единый бинарник `wallgen` вызывает [`run`] для
+//! подкоманды `wallgen live`, а [`manage`] отвечает за фоновый запуск,
+//! PID-файл и автозапуск.
 
-mod power;
+pub mod manage;
+pub mod power;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,63 +17,37 @@ use wallgen_core::{export, Gpu, Recipe};
 
 #[cfg(target_os = "linux")]
 mod host_linux;
+#[cfg(target_os = "linux")]
+mod host_wayland;
 #[cfg(windows)]
 mod host_windows;
 
-fn main() -> Result<()> {
-    env_logger_init();
+/// Настройки запуска хоста.
+#[derive(Debug, Clone, Default)]
+pub struct LiveConfig {
+    pub recipe: Recipe,
+    /// Путь к рецепту: нужен для горячей перезагрузки при изменении файла.
+    pub recipe_path: Option<PathBuf>,
+    /// Отладочный режим: сохранить один кадр в файл и выйти.
+    pub output: Option<PathBuf>,
+    pub fps_override: Option<u32>,
+    /// Не печатать приветствие (фоновый запуск).
+    pub quiet: bool,
+}
 
-    let args: Vec<String> = std::env::args().collect();
-    let mut recipe_path: Option<PathBuf> = None;
-    let mut output: Option<PathBuf> = None;
-    let mut fps_override: Option<u32> = None;
+/// Запустить живые обои. Блокирует поток до выхода.
+pub fn run(config: LiveConfig) -> Result<()> {
+    install_panic_hook();
 
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--recipe" | "-r" => {
-                i += 1;
-                recipe_path = args.get(i).map(PathBuf::from);
-            }
-            "--output" | "-o" => {
-                i += 1;
-                output = args.get(i).map(PathBuf::from);
-            }
-            "--fps" => {
-                i += 1;
-                fps_override = args.get(i).and_then(|v| v.parse().ok());
-            }
-            "--help" | "-h" => {
-                print_help();
-                return Ok(());
-            }
-            "--version" | "-V" => {
-                println!("wallgen-live {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            other => {
-                eprintln!("неизвестный аргумент: {other}");
-                print_help();
-                std::process::exit(2);
-            }
-        }
-        i += 1;
+    if !config.quiet {
+        println!(
+            "wallgen live: {} [{}], {}x{}",
+            config.recipe.generator.kind.name(),
+            config.recipe.generator.variant,
+            config.recipe.output.width,
+            config.recipe.output.height
+        );
     }
-
-    let recipe = load_recipe(recipe_path)?;
-    println!(
-        "wallgen-live: {} [{}], {}x{}",
-        recipe.generator.kind.name(),
-        recipe.generator.variant,
-        recipe.output.width,
-        recipe.output.height
-    );
-
-    let config = LiveConfig {
-        recipe,
-        output,
-        fps_override,
-    };
 
     #[cfg(windows)]
     {
@@ -77,6 +56,11 @@ fn main() -> Result<()> {
 
     #[cfg(target_os = "linux")]
     {
+        // Wayland предпочтительнее: если есть layer-shell, окно ляжет
+        // именно на слой обоев, а не «под все окна».
+        if host_wayland::available() {
+            return host_wayland::run(config);
+        }
         host_linux::run(config)
     }
 
@@ -87,35 +71,13 @@ fn main() -> Result<()> {
     }
 }
 
-fn print_help() {
-    println!(
-        "wallgen-live — живые обои\n\n\
-         Использование: wallgen-live [опции]\n\n\
-         Опции:\n\
-           -r, --recipe <файл>   TOML рецепт (по умолчанию — из настроек приложения)\n\
-           -o, --output <файл>   куда писать PNG-снимок кадра и выйти (отладка)\n\
-               --fps <число>     жёстко задать частоту кадров\n\
-           -h, --help            эта справка"
-    );
+/// Прочитать рецепт по пути или взять шаблон по умолчанию.
+pub fn load_recipe(path: Option<PathBuf>) -> Result<Recipe> {
+    load_recipe_quiet(path, false)
 }
 
-fn env_logger_init() {
-    // простой вывод ошибок без внешних зависимостей
-    let _ = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
-        eprintln!("wallgen-live: паника: {info}");
-    }));
-}
-
-/// Настройки запуска хоста.
-pub struct LiveConfig {
-    pub recipe: Recipe,
-    pub output: Option<PathBuf>,
-    pub fps_override: Option<u32>,
-}
-
-/// Рецепт по умолчанию — сохранённый приложением `live.toml`.
-fn load_recipe(path: Option<PathBuf>) -> Result<Recipe> {
+/// То же, но без сообщений (фоновый запуск).
+pub fn load_recipe_quiet(path: Option<PathBuf>, quiet: bool) -> Result<Recipe> {
     let path = path.or_else(default_recipe_path);
 
     match path {
@@ -127,7 +89,9 @@ fn load_recipe(path: Option<PathBuf>) -> Result<Recipe> {
             Ok(recipe)
         }
         _ => {
-            println!("рецепт не найден — использую шаблон по умолчанию");
+            if !quiet {
+                println!("рецепт не найден — использую шаблон по умолчанию");
+            }
             let mut recipe = wallgen_core::template::get("ribbon-silk")
                 .map(|t| t.recipe)
                 .unwrap_or_default();
@@ -137,17 +101,9 @@ fn load_recipe(path: Option<PathBuf>) -> Result<Recipe> {
     }
 }
 
-fn default_recipe_path() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(dir).join("wallgen/live.toml"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return Some(PathBuf::from(home).join(".config/wallgen/live.toml"));
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return Some(PathBuf::from(appdata).join("wallgen/live.toml"));
-    }
-    None
+/// Рецепт по умолчанию — сохранённый приложением `live.toml`.
+pub fn default_recipe_path() -> Option<PathBuf> {
+    Some(manage::config_dir().join("live.toml"))
 }
 
 /// Подогнать рецепт под разрешение основного монитора.
@@ -175,6 +131,10 @@ pub struct LiveRuntime {
     /// Отдельная метка для продвижения времени анимации.
     pub last_tick: Option<std::time::Instant>,
     pub fps_override: Option<u32>,
+    /// Рецепт на диске и время его последнего изменения.
+    pub recipe_path: Option<PathBuf>,
+    last_recipe_check: Option<std::time::Instant>,
+    recipe_mtime: Option<std::time::SystemTime>,
 }
 
 impl LiveRuntime {
@@ -190,10 +150,62 @@ impl LiveRuntime {
             last_frame: None,
             last_tick: None,
             fps_override,
+            recipe_path: None,
+            last_recipe_check: None,
+            recipe_mtime: None,
         })
     }
 
+    /// Следить за файлом рецепта: настройки из GUI применяются на лету.
+    pub fn watch_recipe(&mut self, path: Option<PathBuf>) {
+        self.recipe_mtime = path.as_ref().and_then(|p| mtime(p));
+        self.recipe_path = path;
+    }
+
+    /// Перечитать рецепт, если файл изменился. Возвращает true при перезагрузке.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let Some(path) = self.recipe_path.clone() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_recipe_check {
+            if now.duration_since(last).as_secs() < 2 {
+                return false;
+            }
+        }
+        self.last_recipe_check = Some(now);
+
+        let current = mtime(&path);
+        if current.is_none() || current == self.recipe_mtime {
+            return false;
+        }
+        self.recipe_mtime = current;
+
+        let Ok(src) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(mut recipe) = Recipe::from_toml(&src) else {
+            return false;
+        };
+        // размер берём у поверхности, а не из файла
+        if let Some(cfg) = &self.config {
+            recipe.output.width = cfg.width;
+            recipe.output.height = cfg.height;
+        }
+        recipe.animation.enabled = true;
+        if recipe.animation.speed <= 0.0 {
+            recipe.animation.speed = 1.0;
+        }
+        self.recipe = recipe;
+        self.restart_audio();
+        println!("рецепт перезагружен: {}", path.display());
+        true
+    }
+
     pub fn start_audio(&mut self) {
+        if !self.recipe.audio.enabled {
+            return;
+        }
         match LiveCapture::start(
             CaptureTarget::System,
             self.recipe.audio.attack,
@@ -205,6 +217,13 @@ impl LiveRuntime {
             }
             Err(e) => eprintln!("звук недоступен: {e}"),
         }
+    }
+
+    /// Перезапустить захват — например, если в рецепте поменялись сглаживания.
+    fn restart_audio(&mut self) {
+        self.audio = None;
+        self.audio_state = AudioState::default();
+        self.start_audio();
     }
 
     pub fn poll_audio(&mut self) {
@@ -313,6 +332,10 @@ impl LiveRuntime {
     }
 }
 
+fn mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 fn rule_matches(
     rule: &wallgen_core::recipe::PowerRule,
     state: &power::HostState,
@@ -337,9 +360,11 @@ fn rule_matches(
     false
 }
 
-/// Раздача общей ошибки о неподдержке.
-pub fn unsupported() -> anyhow::Error {
-    anyhow::anyhow!("живые обои не поддержаны на этой платформе")
+fn install_panic_hook() {
+    let _ = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("wallgen live: паника: {info}");
+    }));
 }
 
 #[allow(dead_code)]

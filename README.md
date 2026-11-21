@@ -1,5 +1,5 @@
-# wallgen
-
+# WallGen
+![banner](docs/banner.png)
 Генератор абстрактных обоев: статика, анимация, **живые обои с реакцией на музыку**
 для Linux, Windows и Android. Одно WGSL-ядро — одинаковый результат на всех платформах.
 
@@ -40,24 +40,26 @@ Linux (X11 / Wayland layer-shell).
 
 ## Установка
 
-### Что нужно
+### Одной командой
 
 ```bash
-# Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Linux: зависимости для окна
-sudo apt install libx11-dev libxkbcommon-dev libwayland-dev
-
-# Windows-кросс-компиляция (необязательно)
-sudo apt install gcc-mingw-w64-x86-64
-
-# Android (необязательно)
-sudo apt install openjdk-21-jdk unzip
+./scripts/install-deps.sh
 ```
 
-Android SDK и NDK ставятся через `sdkmanager`; `make doctor` покажет,
-чего не хватает.
+Скрипт сам определяет пакетный менеджер (**apt, dnf/yum, pacman, zypper, apk**)
+и ставит: компилятор, библиотеки X11/Wayland, JDK 21, mingw для Windows,
+ffmpeg, Rust с нужными таргетами, Android SDK + NDK, Gradle.
+
+```bash
+./scripts/install-deps.sh --dry-run   # показать план
+./scripts/install-deps.sh --minimal   # без Android
+make install-deps                     # то же через make
+```
+
+Уже установленное пропускается, отсутствующие в репозитории пакеты
+не ломают установку — скрипт сообщает о них и продолжает.
+
+Подробности по дистрибутивам: [docs/build.md](docs/build.md).
 
 ### Сборка через Makefile
 
@@ -78,6 +80,10 @@ make setup           # доставить Rust-таргеты и каталог 
 | `make dist` | сложить готовые файлы в `dist/` |
 | `make test` | тесты |
 | `make install-apk` | поставить APK на устройство |
+| `make emulator` | запустить эмулятор Android |
+| `make emulator-stop` | остановить эмулятор |
+| `make dev-stop` | остановить эмулятор, adb, Xvfb, wallgen |
+| `make status` | размер кэшей и артефактов |
 | `make clean` | убрать артефакты (исходники не трогает) |
 | `make distclean` | убрать и генерируемое (восстановит `make setup`) |
 
@@ -88,21 +94,33 @@ make apk ANDROID_HOME=/opt/android-sdk
 make apk ANDROID_NDK_VERSION=26.1.10909125
 ```
 
+**Важно:** эмулятор Android занимает несколько гигабайт памяти.
+После работы его нужно гасить:
+
+```bash
+make dev-stop
+```
+
+Если в системе нет JDK, Android-сборка просто пропускается, а Linux и Windows
+собираются как обычно. Поставить JDK: `sudo apt install openjdk-21-jdk`.
+
 ### Без Makefile
 
 ```bash
 cargo build --release
 # Windows
-cargo build --release --target x86_64-pc-windows-gnu -p wallgen-cli -p wallgen-app -p wallgen-live
+cargo build --release --target x86_64-pc-windows-gnu -p wallgen-cli
 ```
 
-Бинарники:
+Один исполняемый файл:
 
-| Файл | Назначение |
+| Команда | Назначение |
 |---|---|
-| `target/release/wallgen` | консоль: генерация, пакеты, видео |
-| `target/release/wallgen-gui` | редактор с живым превью |
-| `target/release/wallgen-live` | живые обои на рабочий стол |
+| `wallgen` | графический редактор с живым превью |
+| `wallgen gui` | то же явно |
+| `wallgen live` | живые обои (отдельный процесс) |
+| `wallgen gen`, `batch`, `video` | консольная генерация |
+| `wallgen autostart enable` | запускать обои при входе в систему |
 
 ## Быстрый старт
 
@@ -113,7 +131,9 @@ wallgen batch --template marble-ink -n 20 --seed-random --out-dir out/
 wallgen video --template neon-contour --duration 10 --fps 60 \
               --audio track.wav --mux-audio -o out.mp4
 wallgen palette extract photo.jpg -c 6 --toml
-wallgen-live --recipe ~/.config/wallgen/live.toml
+wallgen live                    # живые обои (в фоне)
+wallgen live --foreground       # в текущем терминале
+wallgen live --stop             # остановить
 ```
 
 `wallgen gen` понимает любое разрешение:
@@ -126,7 +146,7 @@ wallgen gen --template flow --set output.width=1600 --set output.height=1000
 ## GUI
 
 ```bash
-wallgen-gui
+wallgen          # или wallgen gui
 ```
 
 ![редактор](docs/editor.png)
@@ -135,7 +155,8 @@ wallgen-gui
 
 1. **Генератор** — тип, вариант, параметры, палитра, эффекты, разрешение.
 2. **Шаблоны** — галерея из 56 миниатюр с фильтром по категории.
-3. **Живые обои** — анимация, индикаторы спектра, сохранение рецепта.
+3. **Живые обои** — анимация, индикаторы спектра, запуск/остановка обоев,
+   автозапуск при входе в систему.
 4. **Энергосбережение** — FPS и таблица правил.
 
 ## Платформы
@@ -143,14 +164,19 @@ wallgen-gui
 ### Linux и Windows
 
 ```bash
-wallgen-live --recipe ~/.config/wallgen/live.toml      # Linux
-wallgen-live.exe --recipe %APPDATA%\wallgen\live.toml  # Windows
+wallgen live                                            # Linux
+wallgen.exe live                                        # Windows
 ```
+
+`wallgen live` запускает обои отдельным процессом и возвращает управление.
+Лог — `<конфиг>/live.log`, PID — `<конфиг>/live.pid`.
+Изменения рецепта подхватываются на лету: сохраните настройки в редакторе,
+и обои перезагрузят рецепт без перезапуска.
 
 | Платформа | Как | Статус |
 |---|---|---|
 | Linux X11 | `_NET_WM_WINDOW_TYPE_DESKTOP` + `BELOW` | KDE, Xfce, MATE, Cinnamon, i3 |
-| Linux Wayland | layer-shell `background` | Sway, Hyprland, river, KDE 6 |
+| Linux Wayland | layer-shell `background` | KDE Plasma, Sway, Hyprland, river, labwc |
 | GNOME | — | не поддерживается (ограничение оболочки) |
 | Windows 10/11 | окно в `WorkerW` за иконками | работает, переустановка при рестарте Explorer |
 
@@ -230,9 +256,9 @@ crates/core      ядро: рецепт, GPU, рендер-граф, палит�
   shaders/blur.wgsl       разделимое гауссово размытие
   shaders/final.wgsl      грейдинг, bloom, виньетка, зерно, дизеринг
 crates/audio     FFT-анализатор, системный захват звука
-crates/cli       утилита wallgen
-crates/app       редактор wallgen-gui (eframe/egui)
-crates/live      хосты живых обоев (Linux, Windows)
+crates/cli       единый бинарник wallgen (GUI, CLI, живые обои)
+crates/app       редактор (eframe/egui), библиотека wallgen_app
+crates/live      хосты живых обоев (X11, Wayland layer-shell, Windows) + автозапуск
 crates/android   JNI-мост + wgpu для WallpaperService
 ```
 

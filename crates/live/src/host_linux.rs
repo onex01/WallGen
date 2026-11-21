@@ -20,11 +20,16 @@ use crate::{LiveConfig, LiveRuntime};
 /// Запустить живые обои на Linux.
 pub fn run(config: LiveConfig) -> Result<()> {
     let mut runtime = LiveRuntime::new(config.recipe, config.fps_override)?;
+    runtime.watch_recipe(config.recipe_path.clone());
 
     // отладочный режим: сохранить один кадр и выйти
     if let Some(path) = config.output {
         runtime.save_frame(&path)?;
         return Ok(());
+    }
+
+    if !config.quiet {
+        println!("живые обои X11 запущены");
     }
 
     let event_loop = EventLoop::new()?;
@@ -178,6 +183,7 @@ impl ApplicationHandler for LiveApp {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
                 if let Some(rt) = self.runtime.as_mut() {
+                    rt.reload_if_changed();
                     rt.poll_audio();
                     update_power_state(&mut self.state, rt);
                     if rt.wants_frame(&self.state) && !self.state.screen_off {
@@ -208,8 +214,8 @@ fn update_power_state(state: &mut HostState, runtime: &LiveRuntime) {
 
     #[cfg(target_os = "linux")]
     {
-        s.on_battery = linux_on_battery();
-        s.screen_off = linux_screen_off();
+        s.on_battery = crate::power::on_battery();
+        s.screen_off = crate::power::screen_off();
     }
 
     // «тишина» => энергосбережение
@@ -230,47 +236,6 @@ fn update_power_state(state: &mut HostState, runtime: &LiveRuntime) {
     }
 
     *state = s;
-}
-
-#[cfg(target_os = "linux")]
-fn linux_on_battery() -> bool {
-    // /sys/class/power_supply/*/type == Battery && online == 0 у адаптера
-    let base = std::path::Path::new("/sys/class/power_supply");
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return false;
-    };
-    let mut has_battery = false;
-    for e in entries.flatten() {
-        let path = e.path();
-        let read = |name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default();
-        if read("type").trim() == "Battery" {
-            has_battery = true;
-        }
-    }
-    if !has_battery {
-        return false;
-    }
-    // ноутбук: если адаптер не в сети — на батарее
-    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
-        let path = e.path();
-        let read = |name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default();
-        if read("type").trim() == "Mains" && read("online").trim() == "1" {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg(target_os = "linux")]
-fn linux_screen_off() -> bool {
-    // простейшая проверка: XScreenSaver через `xset q` (если есть)
-    if let Ok(out) = std::process::Command::new("xset").arg("q").output() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        if text.contains("Monitor is Off") {
-            return true;
-        }
-    }
-    false
 }
 
 /// Пометить окно как рабочий стол (X11): тип DESKTOP и состояние BELOW.

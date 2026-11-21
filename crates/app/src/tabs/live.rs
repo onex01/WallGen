@@ -1,6 +1,7 @@
 //! Вкладка «Живые обои»: анимация, звук, применение к рабочему столу.
 
 use eframe::egui;
+use wallgen_live::manage;
 
 use crate::state::App;
 use crate::ui;
@@ -36,12 +37,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
 
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new(format!(
-                "Целевых кадров/с: {}",
-                app.target_fps()
-            ))
-            .small()
-            .weak(),
+            egui::RichText::new(format!("Целевых кадров/с: {}", app.target_fps()))
+                .small()
+                .weak(),
         );
 
         ui.separator();
@@ -113,57 +111,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
         changed |= ui::slider(ui, &mut a.gain, 0.2..=3.0, "Усиление");
         changed |= ui::slider(ui, &mut a.attack, 0.01..=1.0, "Сглаживание (атака)");
         changed |= ui::slider(ui, &mut a.release, 0.01..=1.0, "Сглаживание (спад)");
-        changed |= ui.checkbox(&mut a.auto_gain, "Автогромкость (тихий трек слышно)").changed();
+        changed |= ui
+            .checkbox(&mut a.auto_gain, "Автогромкость (тихий трек слышно)")
+            .changed();
         if changed {
             app.preview.dirty = true;
         }
 
         ui.separator();
-        ui.heading("Применить к рабочему столу");
-        ui.label(
-            egui::RichText::new(
-                "Живые обои на рабочий стол устанавливает отдельная служба платформы.\n\
-                 Настройки ниже сохраняются в рецепт и используются ею.",
-            )
-            .small()
-            .weak(),
-        );
-
-        ui.horizontal(|ui| {
-            if ui.button("Сохранить рецепт для обоев").clicked() {
-                let dir = directories_config();
-                let path = dir.join("live.toml");
-                match app.recipe.to_toml().and_then(|s| {
-                    std::fs::create_dir_all(&dir)?;
-                    std::fs::write(&path, s)?;
-                    Ok(())
-                }) {
-                    Ok(()) => {
-                        app.status = format!("Сохранено: {}", path.display());
-                    }
-                    Err(e) => app.status = format!("Ошибка сохранения: {e}"),
-                }
-            }
-        });
-
-        if let Some(path) = platform_hint() {
-            ui.label(egui::RichText::new(path).small().weak());
-        }
-
-        // простая «подсказка о командах»
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new("Команды для установки").show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "Linux (X11):   wallgen-live --recipe ~/.config/wallgen/live.toml\n\
-                     Linux (Wayland): wallgen-live --recipe ~/.config/wallgen/live.toml\n\
-                     Windows:        wallgen-live.exe --recipe %APPDATA%\\wallgen\\live.toml\n\
-                     Android:        установите APK и выберите обои в настройках экрана",
-                )
-                .monospace()
-                .small(),
-            );
-        });
+        desktop_section(ui, app);
 
         // перерисовка при анимации
         if app.animation_running {
@@ -172,24 +128,121 @@ pub fn show(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context) {
     });
 }
 
-fn directories_config() -> std::path::PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        return std::path::PathBuf::from(dir).join("wallgen");
+/// Блок «живые обои на рабочем столе»: сохранение рецепта, запуск, автозапуск.
+fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
+    ui.heading("Рабочий стол");
+
+    let recipe_path = manage::recipe_path();
+    let running = manage::running_pid();
+    let autostart = manage::autostart_status();
+
+    ui.horizontal(|ui| {
+        if ui.button("Сохранить рецепт").clicked() {
+            match save_recipe(app) {
+                Ok(path) => app.status = format!("Сохранено: {}", path.display()),
+                Err(e) => app.status = format!("Ошибка сохранения: {e}"),
+            }
+        }
+
+        if running.is_some() {
+            if ui.button("Остановить обои").clicked() {
+                match manage::stop() {
+                    Ok(true) => app.status = "Живые обои остановлены".into(),
+                    Ok(false) => app.status = "Обои уже не запущены".into(),
+                    Err(e) => app.status = format!("Не удалось остановить: {e}"),
+                }
+            }
+        } else if ui.button("Запустить обои").clicked() {
+            // сохраняем актуальный рецепт и запускаем отдельный процесс
+            let saved = save_recipe(app);
+            match saved.and_then(|path| manage::spawn_background(Some(&path))) {
+                Ok(pid) => app.status = format!("Живые обои запущены (pid {pid})"),
+                Err(e) => app.status = format!("Не удалось запустить: {e}"),
+            }
+        }
+    });
+
+    let mut autostart_on = autostart.enabled;
+    if ui
+        .checkbox(&mut autostart_on, "Запускать при входе в систему")
+        .changed()
+    {
+        let result = if autostart_on {
+            manage::autostart_enable()
+        } else {
+            manage::autostart_disable()
+        };
+        match result {
+            Ok(s) => {
+                app.status = if s.enabled {
+                    format!("Автозапуск включён: {}", s.mechanism)
+                } else {
+                    "Автозапуск выключен".into()
+                };
+            }
+            Err(e) => app.status = format!("Автозапуск: {e}"),
+        }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return std::path::PathBuf::from(home).join(".config/wallgen");
+
+    ui.label(
+        egui::RichText::new(if let Some(pid) = running {
+            format!("Статус: запущены (pid {pid})")
+        } else {
+            "Статус: не запущены".to_string()
+        })
+        .small(),
+    );
+
+    ui.label(
+        egui::RichText::new(format!("Рецепт: {}", recipe_path.display()))
+            .small()
+            .weak(),
+    );
+    ui.label(
+        egui::RichText::new(format!("Автозапуск: {}", autostart.mechanism))
+            .small()
+            .weak(),
+    );
+
+    if let Some(path) = platform_hint() {
+        ui.label(egui::RichText::new(path).small().weak());
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return std::path::PathBuf::from(appdata).join("wallgen");
-    }
-    std::path::PathBuf::from("wallgen-config")
+
+    egui::CollapsingHeader::new("Команды").show(ui, |ui| {
+        ui.label(
+            egui::RichText::new(
+                "wallgen live              запустить в фоне\n\
+                 wallgen live --foreground  в текущем терминале\n\
+                 wallgen live --stop       остановить\n\
+                 wallgen live --status     состояние\n\
+                 wallgen autostart enable  автозапуск",
+            )
+            .monospace()
+            .small(),
+        );
+    });
+}
+
+fn save_recipe(app: &App) -> anyhow::Result<std::path::PathBuf> {
+    let dir = manage::ensure_config_dir()?;
+    let path = dir.join("live.toml");
+    let text = app.recipe.to_toml()?;
+    std::fs::write(&path, text)?;
+    Ok(path)
 }
 
 fn platform_hint() -> Option<&'static str> {
     if cfg!(target_os = "linux") {
-        Some("Подсказка: для Wayland нужен wlroots-композитор (Sway, Hyprland) или KDE Plasma 6.")
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            Some(
+                "Wayland: нужен композитор с layer-shell (KDE Plasma, Sway, Hyprland).\n\
+                 GNOME живые обои не поддерживает — используйте сессию X11.",
+            )
+        } else {
+            Some("X11: окно помечается как рабочий стол и лежит под иконками.")
+        }
     } else if cfg!(windows) {
-        Some("Подсказка: Windows 10/11, окно за иконками рабочего стола.")
+        Some("Windows 10/11: окно за иконками рабочего стола (WorkerW).")
     } else {
         None
     }

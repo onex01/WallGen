@@ -9,7 +9,9 @@ android {
 
     defaultConfig {
         applicationId = "com.wallgen.live"
-        minSdk = 24
+        // minSdk подстраивается под NDK: новые NDK не содержат линкеров
+        // для старых API. Makefile передаёт -PwallgenMinSdk=<api>.
+        minSdk = (project.findProperty("wallgenMinSdk") as String?)?.toIntOrNull() ?: 24
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"

@@ -1,56 +1,73 @@
 # Живые обои на Linux и Windows
 
-`wallgen-live` рисует те же обои, что и редактор, прямо на рабочем столе.
+`wallgen live` рисует те же обои, что и редактор, прямо на рабочем столе.
 
 ```bash
-wallgen-live --recipe ~/.config/wallgen/live.toml
+wallgen live                    # запустить в фоне и вернуть управление
+wallgen live --foreground       # работать в текущем терминале
+wallgen live --status           # запущены ли, какой рецепт
+wallgen live --stop             # остановить
+wallgen live --recipe r.toml    # свой рецепт
+wallgen live --fps 24           # жёстко задать частоту кадров
 ```
 
-Кнопка «Сохранить рецепт для обоев» во вкладке «Живые обои» кладёт файл
-в `~/.config/wallgen/live.toml`.
+Настройки берутся из `<конфиг>/live.toml`:
+
+| ОС | Путь |
+|---|---|
+| Linux | `~/.config/wallgen/live.toml` |
+| Windows | `%APPDATA%\wallgen\live.toml` |
+
+Кнопка «Сохранить рецепт» во вкладке «Живые обои» кладёт файл туда же.
+Изменения подхватываются **на лету**: файл проверяется раз в 2 секунды,
+обои перезагружают рецепт без перезапуска.
+
+Фоновый процесс пишет `live.pid` и `live.log` рядом с рецептом.
 
 ## Linux
 
-### X11 — работает везде
+### Выбор хоста
 
-Окно помечается как `_NET_WM_WINDOW_TYPE_DESKTOP` и `_NET_WM_STATE_BELOW`,
-поэтому оконный менеджер кладёт его на уровень обоев, под иконки.
+| Сессия | Механизм | Статус |
+|---|---|---|
+| X11 | `_NET_WM_WINDOW_TYPE_DESKTOP` + `BELOW` | KDE, Xfce, MATE, Cinnamon, i3 |
+| Wayland + wlr-layer-shell | слой `background` | KDE Plasma, Sway, Hyprland, river, labwc, Wayfire |
+| GNOME Wayland | — | **не поддерживается** (Mutter не даёт layer-shell) |
+| GNOME X11 | окно рабочего стола | работает |
 
-Проверено на Xfce, KDE, MATE, Cinnamon, i3.
+На Wayland программа сама проверяет наличие `zwlr_layer_shell_v1` и выбирает
+подходящий хост. Если layer-shell нет, печатается понятное сообщение:
+GNOME не умеет живые обои, нужна X11-сессия или KDE/Sway.
+
+### Автозапуск
 
 ```bash
-DISPLAY=:0 wallgen-live --recipe ~/.config/wallgen/live.toml
+wallgen autostart enable     # включить
+wallgen autostart status     # проверить
+wallgen autostart disable    # выключить
 ```
 
-### Wayland
-
-| Композитор | Статус |
-|---|---|
-| Sway, Hyprland, river, labwc (wlroots) | Работает через layer-shell-слой `background` |
-| KDE Plasma 6 | Работает |
-| GNOME | **Не поддерживается** — GNOME не даёт положить окно под иконки. Используйте видео-экспорт |
-
-### Автозапуск (systemd)
+Если systemd пользователя работает, создаётся unit
+`~/.config/systemd/user/wallgen-live.service`:
 
 ```ini
-# ~/.config/systemd/user/wallgen-live.service
 [Unit]
 Description=wallgen live wallpaper
 After=graphical-session.target
 
 [Service]
-Type=simple
-ExecStart=%h/.local/bin/wallgen-live --recipe %h/.config/wallgen/live.toml
+ExecStart="/path/to/wallgen" live --foreground
 Restart=on-failure
+RestartSec=3
 
 [Install]
 WantedBy=graphical-session.target
 ```
 
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now wallgen-live
-```
+Иначе используется XDG-автозапуск:
+`~/.config/autostart/wallgen-live.desktop`.
+
+То же самое можно включить галочкой в редакторе, вкладка «Живые обои».
 
 ## Windows
 
@@ -58,15 +75,20 @@ systemctl --user enable --now wallgen-live
 рабочего стола, на котором лежат иконки. Так обои оказываются **за иконками**.
 
 - Windows 10/11, стандартный Explorer;
+- учитывается масштабирование 125–150% (per-monitor DPI aware);
+- окно не активируется и не попадает в Alt+Tab;
 - если Explorer перезапустится, хост заметит это (проверка раз в 5 секунд)
   и переустановит окно;
 - `Win+D` показывает рабочий стол вместе с обоями.
 
 ```bat
-wallgen-live.exe --recipe %APPDATA%\wallgen\live.toml
+wallgen.exe live
+wallgen.exe live --stop
+wallgen.exe autostart enable
 ```
 
-Автозапуск: `Win+R` → `shell:startup` → ярлык на `wallgen-live.exe`.
+Автозапуск пишется в реестр:
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WallGenLive`.
 
 ## Реакция на музыку
 
@@ -113,13 +135,13 @@ action = "throttle"
 
 [[power.rules]]
 when = "screen_off"
-action = "set_fps(5)"    # или любая частота 1..240
+action = { set_fps = 5 } # или любая частота 1..240
 ```
 
 Доступные условия: `fullscreen_app`, `on_battery`, `screen_off`, `locked`,
 `hidden`, `idle`, `silence`, `occluded`.
 
-Действия: `pause`, `throttle`, `set_fps(N)`, `reduce_resolution`.
+Действия: `pause`, `throttle`, `{ set_fps = N }`, `reduce_resolution`.
 
 Всё это можно менять в GUI на вкладке «Энергосбережение» — без правки TOML.
 
@@ -127,10 +149,10 @@ action = "set_fps(5)"    # или любая частота 1..240
 
 ```bash
 # сохранить один кадр и выйти (без окна)
-wallgen-live --recipe r.toml --output frame.png
+wallgen live --recipe r.toml --output frame.png
 
-# жёстко задать FPS
-wallgen-live --fps 24
+# лог фонового процесса
+tail -f ~/.config/wallgen/live.log
 
 # список аудио-устройств
 wallgen info
@@ -138,7 +160,7 @@ wallgen info
 
 ## Ограничения
 
-- GNOME Wayland — живые обои невозможны (ограничение оболочки).
+- GNOME Wayland — живые обои невозможны (Mutter не реализует layer-shell).
 - При смене рабочего стола в некоторых DE возможна короткая тёмная вспышка.
 - `WorkerW` в Windows иногда отсутствует в нестандартных сборках ОС — тогда
   программа сообщит об этом.

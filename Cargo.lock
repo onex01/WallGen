@@ -2788,6 +2788,7 @@ dependencies = [
  "image",
  "wallgen-audio",
  "wallgen-core",
+ "wallgen-live",
 ]
 
 [[package]]
@@ -2808,8 +2809,11 @@ dependencies = [
  "clap",
  "serde",
  "toml",
+ "wallgen-app",
  "wallgen-audio",
  "wallgen-core",
+ "wallgen-live",
+ "windows",
 ]
 
 [[package]]
@@ -2830,9 +2834,12 @@ name = "wallgen-live"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "pollster",
+ "smithay-client-toolkit",
  "wallgen-audio",
  "wallgen-core",
+ "wayland-client",
  "wgpu",
  "windows",
  "winit",

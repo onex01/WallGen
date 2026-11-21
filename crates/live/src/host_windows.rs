@@ -12,18 +12,27 @@ use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetParent,
     IsWindow, RegisterClassW, SetParent, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW,
-    WS_CHILD, WS_POPUP, WS_VISIBLE,
+    WS_CHILD, WS_VISIBLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::power::HostState;
 use crate::{LiveConfig, LiveRuntime};
 
 pub fn run(config: LiveConfig) -> Result<()> {
+    // без этого окно на масштабировании 125–150% меньше рабочего стола
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     let mut runtime = LiveRuntime::new(config.recipe, config.fps_override)?;
+    runtime.watch_recipe(config.recipe_path.clone());
 
     // отладочный режим: сохранить кадр и выйти
     if let Some(path) = config.output {
@@ -31,10 +40,14 @@ pub fn run(config: LiveConfig) -> Result<()> {
         return Ok(());
     }
 
-    println!("ищу окно рабочего стола (WorkerW)…");
+    if !config.quiet {
+        println!("ищу окно рабочего стола (WorkerW)…");
+    }
     let parent = find_desktop_worker()
         .context("не найдено окно WorkerW. Нужны Windows 10/11 и запущенный Explorer")?;
-    println!("родитель найден");
+    if !config.quiet {
+        println!("родитель найден");
+    }
 
     let mut host = DesktopHost::new(runtime, parent)?;
     host.run_loop();
@@ -71,7 +84,9 @@ impl DesktopHost {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = ShowWindow(parent, SW_SHOW);
 
-            // GPU-контекст создаём один раз — из него же берём surface
+            // GPU-контекст создаём один раз — из него же берём surface.
+            // Windows требует display handle даже для Win32-окна: без него
+            // wgpu 30 возвращает CreateSurfaceError::MissingDisplayHandle.
             let gpu = create_gpu()?;
             let instance = gpu.instance.clone();
             let renderer = wallgen_core::Renderer::new(gpu, w, h)?;
@@ -151,6 +166,7 @@ impl DesktopHost {
                 }
             }
 
+            self.runtime.reload_if_changed();
             self.runtime.poll_audio();
             self.update_power();
 
@@ -167,7 +183,7 @@ impl DesktopHost {
 
     fn update_power(&mut self) {
         let mut s = HostState::default();
-        s.on_battery = windows_on_battery();
+        s.on_battery = crate::power::on_battery();
         if s.on_battery {
             s.powersave = true;
         }
@@ -190,18 +206,6 @@ impl DesktopHost {
 }
 
 // ---------------------------------------------------------------- Win32
-
-fn windows_on_battery() -> bool {
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    unsafe {
-        let mut status = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut status).is_ok() {
-            status.ACLineStatus == 0 // 0 — на батарее
-        } else {
-            false
-        }
-    }
-}
 
 fn desktop_size() -> Option<(u32, u32)> {
     unsafe {
@@ -247,21 +251,23 @@ fn find_desktop_worker() -> Option<HWND> {
         // 2) перебор: у WorkerW есть дочерний SHELLDLL_DefView
         unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let out = lparam.0 as *mut Option<HWND>;
-            if let Ok(child) = FindWindowExW(
-                Some(hwnd),
-                None,
-                windows::core::w!("SHELLDLL_DefView"),
-                PCWSTR::null(),
-            ) {
-                if !child.is_invalid() {
-                    if let Ok(parent) = GetParent(child) {
-                        if !parent.is_invalid() && parent != hwnd {
-                            *out = Some(parent);
-                            return BOOL(0);
+            unsafe {
+                if let Ok(child) = FindWindowExW(
+                    Some(hwnd),
+                    None,
+                    windows::core::w!("SHELLDLL_DefView"),
+                    PCWSTR::null(),
+                ) {
+                    if !child.is_invalid() {
+                        if let Ok(parent) = GetParent(child) {
+                            if !parent.is_invalid() && parent != hwnd {
+                                *out = Some(parent);
+                                return BOOL(0);
+                            }
                         }
+                        *out = Some(hwnd);
+                        return BOOL(0);
                     }
-                    *out = Some(hwnd);
-                    return BOOL(0);
                 }
             }
             TRUE
@@ -291,10 +297,12 @@ fn create_child_window(parent: HWND, w: u32, h: u32) -> Result<HWND> {
 
     unsafe {
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            // не активируется и не попадает в Alt+Tab
+            WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0),
             windows::core::w!("WallgenDesktopBase"),
-            windows::core::w!("wallgen-live"),
-            WS_CHILD | WS_VISIBLE | WS_POPUP,
+            windows::core::w!("wallgen live"),
+            // WS_CHILD и WS_POPUP взаимоисключающие — оставляем только CHILD
+            WS_CHILD | WS_VISIBLE,
             0,
             0,
             w as i32,
@@ -318,28 +326,10 @@ unsafe extern "system" fn def_window_proc(
 }
 
 fn create_gpu() -> Result<wallgen_core::Gpu> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        ..Default::default()
-    }))
-    .map_err(|e| anyhow::anyhow!("нет GPU-адаптера: {e}"))?;
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("wallgen-live"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))?;
-
-    Ok(wallgen_core::Gpu {
-        info: adapter.get_info(),
-        instance,
-        adapter,
-        device,
-        queue,
-    })
+    // Ключевое исправление: instance создаётся с display handle.
+    // wgpu 30 без него не даёт создать surface для Win32-окна.
+    let display = wallgen_core::raw_window_handle::RawDisplayHandle::Windows(
+        wallgen_core::raw_window_handle::WindowsDisplayHandle::new(),
+    );
+    wallgen_core::Gpu::new_with_display(display)
 }

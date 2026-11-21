@@ -1,5 +1,7 @@
-//! wallgen-gui — desktop-приложение (Linux/Windows) с живым превью,
-//! галереей шаблонов, реакцией на музыку и правилами энергосбережения.
+//! wallgen — графический редактор и живые обои.
+//!
+//! Крейт — библиотека: единый бинарник `wallgen` открывает редактор
+//! через [`run`].
 
 mod state;
 mod tabs;
@@ -11,12 +13,14 @@ use eframe::egui;
 use state::{App, Tab};
 use tabs::templates::Thumbnails;
 
-fn main() -> Result<()> {
+/// Открыть окно редактора. Блокирует поток до закрытия окна.
+pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([980.0, 640.0])
-            .with_title("wallgen — генератор обоев"),
+            .with_title("wallgen — генератор обоев")
+            .with_icon(app_icon()),
         ..Default::default()
     };
 
@@ -26,6 +30,27 @@ fn main() -> Result<()> {
         Box::new(|_cc| Ok(Box::new(WallgenApp::new()))),
     )
     .map_err(|e| anyhow::anyhow!("не удалось открыть окно: {e}"))
+}
+
+/// Иконка окна из встроенного PNG.
+fn app_icon() -> egui::IconData {
+    const ICON: &[u8] = include_bytes!("../../../assets/icon-pc.png");
+    match image::load_from_memory(ICON) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width: w,
+                height: h,
+            }
+        }
+        Err(_) => egui::IconData {
+            rgba: vec![0; 4],
+            width: 1,
+            height: 1,
+        },
+    }
 }
 
 struct WallgenApp {
