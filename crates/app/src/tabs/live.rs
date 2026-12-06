@@ -134,8 +134,14 @@ fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
     ui.heading(tr("Рабочий стол"));
 
     let recipe_path = manage::recipe_path();
-    let running = manage::running_pid();
-    let autostart = manage::autostart_status();
+    let (running, autostart) = app
+        .live_status
+        .clone()
+        .unwrap_or_else(|| (None, manage::AutostartStatus {
+            enabled: false,
+            mechanism: tr("Проверка статуса…").into(),
+            location: None,
+        }));
 
     ui.horizontal(|ui| {
         if ui.button(tr("Сохранить рецепт")).clicked() {
@@ -175,6 +181,9 @@ fn desktop_section(ui: &mut egui::Ui, app: &mut App) {
         };
         match result {
             Ok(s) => {
+                if let Some((_, cached)) = &mut app.live_status {
+                    *cached = s.clone();
+                }
                 app.status = if s.enabled {
                     trf("Автозапуск включён: {}", &[("", s.mechanism)])
                 } else {

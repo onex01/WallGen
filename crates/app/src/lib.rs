@@ -33,7 +33,7 @@ pub fn run() -> Result<()> {
     eframe::run_native(
         "wallgen",
         options,
-        Box::new(|_cc| Ok(Box::new(WallgenApp::new()))),
+        Box::new(|cc| Ok(Box::new(WallgenApp::new(cc.egui_ctx.clone())))),
     )
     .map_err(|e| {
         anyhow::anyhow!(trf(
@@ -70,9 +70,11 @@ struct WallgenApp {
 }
 
 impl WallgenApp {
-    fn new() -> Self {
+    fn new(ctx: egui::Context) -> Self {
+        let mut app = App::new();
+        app.start_live_status_poller(ctx);
         Self {
-            app: App::new(),
+            app,
             thumbs: Thumbnails::default(),
         }
     }
@@ -81,6 +83,7 @@ impl WallgenApp {
 impl eframe::App for WallgenApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        self.app.poll_live_status();
 
         // --- анимация: продвигаем время по реальным часам
         if self.app.animation_running {

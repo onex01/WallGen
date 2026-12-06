@@ -57,6 +57,11 @@ pub struct App {
     pub last_pixels: Option<(u32, u32, Vec<u8>)>,
     /// Время последнего рендера — для ограничения FPS.
     pub last_render: Option<std::time::Instant>,
+    pub live_status: Option<(Option<u32>, wallgen_live::manage::AutostartStatus)>,
+    pub live_status_rx: Option<
+        std::sync::mpsc::Receiver<(Option<u32>, wallgen_live::manage::AutostartStatus)>,
+    >,
+    live_status_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Язык интерфейса (переключается в верхней панели).
     pub lang: wallgen_core::i18n::Lang,
 }
@@ -109,7 +114,54 @@ impl App {
             aspect_ratio: aspect,
             last_pixels: None,
             last_render: None,
+            live_status: None,
+            live_status_rx: None,
+            live_status_stop: None,
             lang: wallgen_core::i18n::current(),
+        }
+    }
+
+    pub fn start_live_status_poller(&mut self, ctx: egui::Context) {
+        if let Some(stop) = self.live_status_stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.live_status_rx = Some(rx);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.live_status_stop = Some(stop.clone());
+        std::thread::spawn(move || {
+            let mut last: Option<(
+                Option<u32>,
+                wallgen_live::manage::AutostartStatus,
+            )> = None;
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let status = (
+                    wallgen_live::manage::running_pid(),
+                    wallgen_live::manage::autostart_status(),
+                );
+                let changed = last.as_ref().is_none_or(|prev| {
+                    prev.0 != status.0
+                        || prev.1.enabled != status.1.enabled
+                        || prev.1.mechanism != status.1.mechanism
+                        || prev.1.location != status.1.location
+                });
+                if changed {
+                    if tx.send(status.clone()).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                    last = Some(status);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+
+    pub fn poll_live_status(&mut self) {
+        if let Some(rx) = &self.live_status_rx {
+            while let Ok(status) = rx.try_recv() {
+                self.live_status = Some(status);
+            }
         }
     }
 
@@ -312,5 +364,13 @@ impl App {
                 matches!(r.action, wallgen_core::recipe::PowerAction::Throttle)
                     && self.rule_active(r)
             })
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.live_status_stop {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 }

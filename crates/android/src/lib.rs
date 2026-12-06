@@ -53,6 +53,62 @@ struct Engine {
     native_window: Option<NativeWindowPtr>,
 }
 
+fn frame_interval_ms_for(recipe: &Recipe, powersave: bool) -> i32 {
+    use wallgen_core::recipe::{PowerAction, PowerCondition};
+    let p = &recipe.power;
+    let mut fps = if powersave {
+        p.fps_powersave
+    } else {
+        p.fps_active
+    };
+    for rule in &p.rules {
+        if !powersave {
+            continue;
+        }
+        match (&rule.when, &rule.action) {
+            (PowerCondition::OnBattery | PowerCondition::Silence, PowerAction::Throttle) => {
+                fps = fps.min(p.fps_powersave)
+            }
+            (_, PowerAction::SetFps(v)) => fps = fps.min(*v),
+            _ => {}
+        }
+    }
+    let lo = p.fps_min.min(p.fps_max).max(1);
+    let fps = fps.clamp(lo, p.fps_max.max(1));
+    (1000 / fps.max(1)) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_interval_ms_for;
+    use wallgen_core::Recipe;
+
+    #[test]
+    fn active_fps_setting_controls_frame_interval() {
+        let mut recipe = Recipe::default();
+        recipe.power.fps_active = 5;
+        recipe.power.fps_min = 1;
+        recipe.power.fps_max = 120;
+        assert_eq!(frame_interval_ms_for(&recipe, false), 200);
+
+        recipe.power.fps_active = 60;
+        recipe.power.fps_min = 10;
+        assert_eq!(frame_interval_ms_for(&recipe, false), 16);
+    }
+
+    #[test]
+    fn powersave_fps_respects_configured_bounds_and_rules() {
+        let mut recipe = Recipe::default();
+        recipe.power.fps_powersave = 30;
+        recipe.power.fps_min = 10;
+        recipe.power.fps_max = 120;
+        assert_eq!(frame_interval_ms_for(&recipe, true), 33);
+
+        recipe.power.fps_min = 40;
+        assert_eq!(frame_interval_ms_for(&recipe, true), 25);
+    }
+}
+
 /// Захваты звука из Kotlin (`AudioPlaybackCapture`). Живут в общем списке.
 static CAPTURES: Mutex<Vec<(u64, std::sync::Arc<ExternalCapture>)>> = Mutex::new(Vec::new());
 static NEXT_CAPTURE: Mutex<u64> = Mutex::new(1);
@@ -251,29 +307,7 @@ impl Engine {
     /// Kotlin спрашивает это вместо жёстких 16 мс — иначе телефон всегда
     /// рендерит 60 fps и греется.
     fn frame_interval_ms(&self, powersave: bool) -> i32 {
-        use wallgen_core::recipe::{PowerAction, PowerCondition};
-        let p = &self.recipe.power;
-        let mut fps = if powersave {
-            p.fps_powersave
-        } else {
-            p.fps_active
-        };
-        for rule in &p.rules {
-            if !powersave {
-                continue;
-            }
-            match (&rule.when, &rule.action) {
-                (
-                    PowerCondition::OnBattery | PowerCondition::Silence,
-                    PowerAction::Throttle,
-                ) => fps = fps.min(p.fps_powersave),
-                (_, PowerAction::SetFps(v)) => fps = fps.min(*v),
-                _ => {}
-            }
-        }
-        let lo = p.fps_min.min(p.fps_max).max(1);
-        let fps = fps.clamp(lo, p.fps_max.max(1));
-        (1000 / fps.max(1)) as i32
+        frame_interval_ms_for(&self.recipe, powersave)
     }
 
     /// Заменить рецепт на лету (превью и смена настроек без пересоздания GPU).

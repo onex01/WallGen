@@ -100,6 +100,71 @@ pub struct Params {
 
 const _: () = assert!(std::mem::size_of::<Params>() == 160);
 
+#[cfg(test)]
+fn seed_offset(seed: u32) -> f32 {
+    let mut x = seed;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x >> 8) as f32 / 16_777_216.0
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::{seed_offset, Renderer};
+    use crate::recipe::{GeneratorKind, Recipe};
+
+    #[test]
+    fn large_seeds_produce_stable_distinct_offsets() {
+        let seeds = [0, 1, 16_777_216, 16_777_217, u32::MAX - 1, u32::MAX];
+        let offsets: Vec<_> = seeds.into_iter().map(seed_offset).collect();
+
+        assert_eq!(offsets, seeds.map(seed_offset));
+        assert!(offsets.iter().all(|v| (0.0..1.0).contains(v)));
+        for pair in offsets.windows(2) {
+            assert_ne!(pair[0], pair[1], "seeds must not collapse to one offset");
+        }
+    }
+
+    #[test]
+    fn png_render_is_deterministic_and_seed_sensitive_at_multiple_sizes() {
+        let Ok(gpu) = crate::Gpu::new_headless() else {
+            eprintln!("skipping GPU render regression: no headless GPU");
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 160, 90).unwrap();
+        let mut recipe = Recipe::default();
+        recipe.generator.kind = GeneratorKind::Waves;
+        recipe.generator.variant = 0;
+        recipe.generator.seed = 16_777_216;
+        recipe.noise.amount = 0.0;
+        recipe.output.width = 160;
+        recipe.output.height = 90;
+
+        let first = renderer.render(&recipe).unwrap();
+        let repeat = renderer.render(&recipe).unwrap();
+        assert_eq!(first, repeat, "same seed must render byte-for-byte identically");
+
+        recipe.generator.seed = 16_777_217;
+        let adjacent = renderer.render(&recipe).unwrap();
+        assert_ne!(first, adjacent, "adjacent large seeds must differ");
+
+        recipe.generator.seed = u32::MAX;
+        let max_seed = renderer.render(&recipe).unwrap();
+        assert_ne!(first, max_seed, "u32::MAX must not collapse to another seed");
+
+        recipe.output.width = 320;
+        recipe.output.height = 180;
+        recipe.generator.seed = 16_777_216;
+        let large = renderer.render(&recipe).unwrap();
+        recipe.generator.seed = 16_777_217;
+        let large_adjacent = renderer.render(&recipe).unwrap();
+        assert_ne!(large, large_adjacent, "seed distinction must hold at 320x180");
+    }
+}
+
 impl Params {
     fn from_recipe(r: &Recipe, audio: &AudioState, time: f32) -> Self {
         let audio_on = r.audio.enabled;

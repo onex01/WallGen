@@ -97,6 +97,18 @@ fn hash11(x: f32) -> f32 {
     return fract(sin(x * 127.1) * 43758.5453123);
 }
 
+// Смешиваем seed в целочисленном домене: преобразование больших u32 в f32
+// теряет младшие биты и делало соседние seed одинаковыми.
+fn seed_offset(seed: u32) -> f32 {
+    var x = seed;
+    x = x ^ (x >> 16u);
+    x = x * 0x7feb352du;
+    x = x ^ (x >> 15u);
+    x = x * 0x846ca68bu;
+    x = x ^ (x >> 16u);
+    return f32(x >> 8u) * (1.0 / 16777216.0);
+}
+
 fn hash21(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
     p3 = p3 + dot(p3, vec3<f32>(p3.y, p3.z, p3.x) + 33.33);

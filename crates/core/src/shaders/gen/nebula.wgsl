@@ -20,7 +20,7 @@ fn nebula_density(p: vec2<f32>, sd: f32, t: f32) -> f32 {
 @fragment
 fn fs_nebula(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
     let res = P.resolution;
-    let sd = f32(P.seed) * 0.0173;
+    let sd = seed_offset(P.seed);
     let v = i32(round(P.variant));
     let t = P.time;
 
@@ -73,4 +73,3 @@ fn fs_nebula(@builtin(position) pc: vec4<f32>) -> @location(0) vec4<f32> {
 
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
-
